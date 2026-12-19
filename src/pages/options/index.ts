@@ -1,4 +1,4 @@
-import { entries, Options } from "@utils";
+import { entries, optionChoices, Options } from "@utils";
 import "@assets/styles/tailwind.css";
 
 // const HelpIcon = () => `
@@ -63,44 +63,62 @@ document.addEventListener("DOMContentLoaded", async () => {
     //   labelSection.appendChild(tooltip);
     // }
 
-    // Toggle switch
-    const switchContainer = document.createElement("label");
-    switchContainer.className =
-      "relative inline-flex items-center cursor-pointer";
-
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.className = "sr-only peer";
-    input.checked = (await Options.get(option)) ?? defaultValue;
-    input.addEventListener("change", () => Options.set(option, input.checked));
-
-    const slider = document.createElement("div");
-    slider.className = `
-      w-11 h-6 
-      bg-gray-600 
-      peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-red-800 
-      rounded-full peer 
-      peer-checked:after:translate-x-full 
-      peer-checked:after:border-white 
-      after:content-[''] 
-      after:absolute 
-      after:top-[2px] 
-      after:left-[2px] 
-      after:bg-white 
-      after:border-gray-300 
-      after:border 
-      after:rounded-full 
-      after:h-5 
-      after:w-5 
-      after:transition-all 
-      peer-checked:bg-red-600
-    `;
-
-    switchContainer.appendChild(input);
-    switchContainer.appendChild(slider);
-
+    const choices = optionChoices(option);
     labelSection.appendChild(text);
-    labelSection.appendChild(switchContainer);
+
+    if (choices) {
+      const select = document.createElement("select");
+      select.className = "bg-gray-700 text-gray-100 rounded px-2 py-1";
+      const current = (await Options.get(option)) ?? defaultValue;
+      for (const choice of choices) {
+        const item = document.createElement("option");
+        item.value = choice;
+        item.textContent = choice;
+        item.selected = current === choice;
+        select.appendChild(item);
+      }
+      select.addEventListener("change", () =>
+        Options.set(option, select.value as never),
+      );
+      labelSection.appendChild(select);
+    } else {
+      // Toggle switch
+      const switchContainer = document.createElement("label");
+      switchContainer.className =
+        "relative inline-flex items-center cursor-pointer";
+
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.className = "sr-only peer";
+      input.checked = Boolean((await Options.get(option)) ?? defaultValue);
+      input.addEventListener("change", () => Options.set(option, input.checked));
+
+      const slider = document.createElement("div");
+      slider.className = `
+        w-11 h-6 
+        bg-gray-600 
+        peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-red-800 
+        rounded-full peer 
+        peer-checked:after:translate-x-full 
+        peer-checked:after:border-white 
+        after:content-[''] 
+        after:absolute 
+        after:top-[2px] 
+        after:left-[2px] 
+        after:bg-white 
+        after:border-gray-300 
+        after:border 
+        after:rounded-full 
+        after:h-5 
+        after:w-5 
+        after:transition-all 
+        peer-checked:bg-red-600
+      `;
+
+      switchContainer.appendChild(input);
+      switchContainer.appendChild(slider);
+      labelSection.appendChild(switchContainer);
+    }
 
     container.appendChild(heading);
     container.appendChild(labelSection);

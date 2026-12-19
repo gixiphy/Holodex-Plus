@@ -2,6 +2,9 @@ import { Options, loadSVGElement } from "@utils";
 import { runtime } from "webextension-polyfill";
 import logoRaw from "@assets/img/logo.svg?raw"
 import outlineRaw from "@assets/img/outline.svg?raw";
+import { startBilingualCaptions } from "../captions";
+
+void startBilingualCaptions();
 
 // Holodex button injected into YouTube pages
 (async () => {
