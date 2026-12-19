@@ -152,6 +152,11 @@ import outlineRaw from "@assets/img/outline.svg?raw";
     ytButton.classList.add("yt-watch-holodex-btn");
     ytButton.setAttribute("aria-label", "Open in Holodex");
 
+    if (pageType === "watch") {
+      if (!showWatchIcon(ytButton)) return;
+      return container;
+    }
+
     let label = ytButton.nextSibling
     if (!label) {
       const child = ytButton.firstChild;
@@ -166,5 +171,49 @@ import outlineRaw from "@assets/img/outline.svg?raw";
     holodexIcon.outerHTML = outline.outerHTML;
 
     return container;
+  }
+
+  function showWatchIcon(ytButton: HTMLButtonElement) {
+    const current = ytButton.querySelector("svg");
+    // YouTube sometimes clones the 24px icon slot before the source SVG exists.
+    const slot = current?.parentElement ?? ytButton.querySelector(
+      ".yt-icon-shape, yt-icon, .ytIconWrapperHost, .ytSpecButtonShapeNextIcon, .yt-spec-button-shape-next__icon",
+    );
+    if (!slot) return false;
+
+    ytButton.querySelectorAll(
+      ".ytSpecButtonShapeNextButtonTextContent, .yt-spec-button-shape-next__button-text-content",
+    ).forEach((node) => node.remove());
+
+    // Icon-only clones keep blank text nodes; writing "Holodex" there is what overflowed.
+    for (const node of [...ytButton.childNodes]) {
+      if (node.nodeType === Node.TEXT_NODE) node.remove();
+    }
+
+    ytButton.classList.remove(
+      "ytSpecButtonShapeNextIconLeading",
+      "yt-spec-button-shape-next--icon-leading",
+    );
+    if (!ytButton.classList.contains("ytSpecButtonShapeNextIconButton")
+      && !ytButton.classList.contains("yt-spec-button-shape-next--icon-button")) {
+      ytButton.classList.add("ytSpecButtonShapeNextIconButton");
+    }
+
+    const icon = outline.cloneNode(true) as SVGElement;
+    icon.setAttribute("width", "24");
+    icon.setAttribute("height", "24");
+    icon.setAttribute("aria-hidden", "true");
+    icon.style.width = "24px";
+    icon.style.height = "24px";
+    icon.style.display = "block";
+    if (current) current.replaceWith(icon);
+    else slot.replaceChildren(icon);
+
+    const wrapper = ytButton.querySelector<HTMLElement>(".ytIconWrapperHost, yt-icon");
+    if (wrapper) {
+      wrapper.style.width = "24px";
+      wrapper.style.height = "24px";
+    }
+    return true;
   }
 })();
