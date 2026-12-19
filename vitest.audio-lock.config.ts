@@ -14,7 +14,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["tests/audio-lock/**/*.test.ts"],
+    include: ["tests/**/*.test.ts"],
     environment: "jsdom",
     environmentOptions: {
       jsdom: {
