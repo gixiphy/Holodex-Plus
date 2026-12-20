@@ -1,7 +1,12 @@
+export function previewPlayButton(doc: Document) {
+  return doc.querySelector<HTMLButtonElement>(
+    "#player-controls .ytmCuedOverlayHost:not(.ytmCuedOverlayHidden) .ytmCuedOverlayPlayButton",
+  );
+}
+
 export function installTranslationButton(doc: Document, toggle: (player: HTMLElement, trusted: boolean) => void) {
   const button = doc.createElement("button");
   button.type = "button";
-  button.className = "ytp-button hdx-translate-button";
   button.style.cssText = "display:inline-flex;align-items:center;justify-content:center;vertical-align:top";
   button.innerHTML = `<svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"
     fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -9,7 +14,9 @@ export function installTranslationButton(doc: Document, toggle: (player: HTMLEle
   </svg>`;
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    const player = button.closest<HTMLElement>("#movie_player, .html5-video-player");
+    // The embedded player renders its toolbar outside #movie_player.
+    const player = button.closest<HTMLElement>("#movie_player, .html5-video-player")
+      ?? doc.getElementById("movie_player");
     if (player) toggle(player, event.isTrusted);
   });
 
@@ -22,11 +29,16 @@ export function installTranslationButton(doc: Document, toggle: (player: HTMLEle
   }
 
   function mount() {
-    if (button.isConnected) return;
-    const controls = doc.querySelector("#movie_player .ytp-right-controls, .html5-video-player .ytp-right-controls");
+    const toolbar = doc.getElementById("player-controls");
+    const right = toolbar?.querySelector(".player-controls-top-right");
+    const embedded = right ?? (toolbar && previewPlayButton(doc) ? toolbar.querySelector(".player-controls-top") : null);
+    if (button.isConnected && (!embedded || button.parentElement === embedded)) return;
+    const controls = embedded ?? doc.querySelector("#movie_player .ytp-right-controls, .html5-video-player .ytp-right-controls");
     if (!controls) return;
-    const cc = controls.querySelector(".ytp-subtitles-button, .ytp-settings-button");
-    if (cc) cc.before(button);
+    button.className = embedded ? "icon-button hdx-translate-button" : "ytp-button hdx-translate-button";
+    const cc = controls.querySelector("yt-closed-captions-toggle-button, .ytp-subtitles-button, .ytp-settings-button");
+    if (embedded && !right) controls.append(button);
+    else if (cc) cc.before(button);
     else controls.prepend(button);
   }
 

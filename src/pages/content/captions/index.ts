@@ -8,7 +8,7 @@ import {
 } from "./contracts";
 import { observeCaptionText } from "./observer";
 import { createCaptionOverlay, type CaptionOverlay } from "./overlay";
-import { installTranslationButton } from "./player";
+import { installTranslationButton, previewPlayButton } from "./player";
 import { BuiltInTranslator, detectSource } from "./translator";
 
 export async function startBilingualCaptions(win: Window = window): Promise<() => void> {
@@ -79,6 +79,39 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     canDownload = trusted;
     overlay = createCaptionOverlay(player);
     control.setActive(true);
+    const play = previewPlayButton(doc);
+    const video = player.querySelector("video");
+    if (play && video?.paused && !video.readyState) {
+      if (!trusted) return reset();
+      display("", "等待影片開始播放…");
+      // The embed creates its CC and live controls separately from the playing event.
+      const ready = () => {
+        if (video.paused || video.readyState < 2 || !doc.querySelector("#player-controls .player-controls-top-right")) return;
+        cancel();
+        stopCaptions = undefined;
+        afterAds(player, trusted);
+      };
+      const observer = new MutationObserver(ready);
+      const cancel = () => {
+        observer.disconnect();
+        video.removeEventListener("playing", ready);
+        win.clearTimeout(timer);
+      };
+      stopCaptions = cancel;
+      observer.observe(doc.getElementById("player-controls")!, { childList: true, subtree: true });
+      video.addEventListener("playing", ready);
+      timer = win.setTimeout(() => {
+        cancel();
+        stopCaptions = undefined;
+        finishVoice("影片尚未開始播放，請在開播後重試。");
+      }, 20000);
+      play.click();
+      return;
+    }
+    afterAds(player, trusted);
+  }
+
+  function afterAds(player: HTMLElement, trusted: boolean) {
     if (player.matches(".ad-showing, .ad-interrupting")) {
       display("", "廣告結束後會自動開啟翻譯…");
       const observer = new MutationObserver(() => {
@@ -95,9 +128,12 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   }
 
   function start(player: HTMLElement, trusted: boolean) {
-    const cc = player.querySelector<HTMLButtonElement>(".ytp-subtitles-button");
+    const embedded = doc.getElementById("player-controls");
+    const cc = embedded?.querySelector<HTMLButtonElement>("yt-closed-captions-toggle-button button")
+      ?? player.querySelector<HTMLButtonElement>(".ytp-subtitles-button");
     const video = player.querySelector<HTMLVideoElement>("video.html5-main-video") ?? player.querySelector("video");
     const live = player.classList.contains("ytp-live") || video?.duration === Infinity
+      || !!embedded?.querySelector(".ytwPlayerTimeDisplayLiveDot")
       || !!player.querySelector(".ytp-live-badge")?.getClientRects().length;
     const noCC = !cc || cc.disabled || cc.getAttribute("aria-disabled") === "true"
       || win.getComputedStyle(cc).display === "none";
