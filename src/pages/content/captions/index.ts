@@ -1,3 +1,4 @@
+import { captureVoice } from "./voice";
 import { Options } from "@utils";
 import {
   CAPTION_CHANNEL,
@@ -6,110 +7,198 @@ import {
   parseCaptionMessage,
 } from "./contracts";
 import { observeCaptionText } from "./observer";
-import { createCaptionOverlay } from "./overlay";
-import { BuiltInTranslator, type TranslationAdapter } from "./translator";
+import { createCaptionOverlay, type CaptionOverlay } from "./overlay";
+import { installTranslationButton } from "./player";
+import { BuiltInTranslator, detectSource } from "./translator";
 
-/**
- * Top-level pages translate locally; YouTube embeds have no Translator
- * permission, so they forward caption text to the top frame and render only
- * the translated text returned by it.
- */
-export async function startBilingualCaptions(
-  win: Window = window,
-): Promise<() => void> {
-  if (!(await Options.get("bilingualCaptions"))) return () => {};
-
-  const source = (await Options.get("captionSourceLanguage")) || "en";
-  const target = (await Options.get("captionTargetLanguage")) || "zh-Hant";
+export async function startBilingualCaptions(win: Window = window): Promise<() => void> {
+  const showControl = await Options.get("bilingualCaptions");
   const isTop = win.top === win;
-  const overlay = createCaptionOverlay(win.document, isTop);
-  const adapter: TranslationAdapter = new BuiltInTranslator(source, target);
+  if (!showControl || win.location.pathname.startsWith("/live_chat")) return () => {};
 
-  let disposed = false;
+  const doc = win.document;
+  const target = (await Options.get("captionTargetLanguage")) || "zh-Hant";
+  const adapter = new BuiltInTranslator(target);
+  const header = { channel: CAPTION_CHANNEL, version: CAPTION_VERSION };
+  let overlay: CaptionOverlay | undefined;
+  let stopCaptions: (() => void) | undefined;
+  let autoCC: HTMLButtonElement | undefined;
+  let stopVoice: (() => void) | undefined;
   let lastOriginal = "";
-  let lastId = 0;
+  let lastLanguage = "";
+  let canDownload = false;
+  let revision = 0;
+  let timer: number | undefined;
 
-  const show = (original: string, translated: string | null) =>
-    overlay.update(original, translated);
+  const control = installTranslationButton(doc, toggle);
 
-  const reply = (to: MessageEventSource, text: string, id: number) => {
-    try {
-      (to as Window).postMessage(
-        { channel: CAPTION_CHANNEL, version: CAPTION_VERSION, type: "translation", text, id },
-        "*",
-      );
-    } catch {
-      /* frame went away */
+  function display(text: string, note: string | null = null) {
+    win.clearTimeout(timer);
+    revision++;
+    lastOriginal = text;
+    overlay?.update(text, null);
+    overlay?.setNote(note);
+  }
+
+  function reset() {
+    lastLanguage = "";
+    canDownload = false;
+    stopCaptions?.();
+    stopCaptions = undefined;
+    if (autoCC?.getAttribute("aria-pressed") === "true") autoCC.click();
+    autoCC = undefined;
+    stopVoice?.();
+    stopVoice = undefined;
+    control.setActive(false);
+    display("");
+    overlay?.dispose();
+    overlay = undefined;
+  }
+
+  function finishVoice(error?: string, setup = false) {
+    if (!error) return reset();
+    stopVoice?.();
+    stopVoice = undefined;
+    control.setActive(false);
+    display("", error);
+    if (setup) {
+      overlay?.setNote(error, {
+        label: "設定 LiveCaption",
+        click: (event) => {
+          if (event.isTrusted) void chrome.runtime.sendMessage({ type: "voice-setup" });
+        },
+      });
     }
-  };
+    timer = win.setTimeout(reset, setup ? 20000 : 8000);
+  }
 
-  const translate = async (text: string, to: MessageEventSource | null, id: number) => {
-    if (!text || disposed) return;
-    try {
-      const out = await adapter.translate(text);
-      show(text, out);
-      if (to) reply(to, out, id);
-    } catch {
-      overlay.setNote("尚無法翻譯：請按「啟用翻譯」並確認語言包已就緒");
-    }
-  };
+  function toggle(player: HTMLElement, trusted: boolean) {
+    if (stopVoice || stopCaptions) return reset();
 
-  overlay.onEnable(() => {
-    void translate(lastOriginal, null, lastId);
-  });
-
-  const stopObserve = observeCaptionText(win.document, (text) => {
-    if (disposed) return;
-    if (!text) {
-      show("", null);
+    if (overlay) reset();
+    canDownload = trusted;
+    overlay = createCaptionOverlay(player);
+    control.setActive(true);
+    if (player.matches(".ad-showing, .ad-interrupting")) {
+      display("", "廣告結束後會自動開啟翻譯…");
+      const observer = new MutationObserver(() => {
+        if (player.matches(".ad-showing, .ad-interrupting")) return;
+        observer.disconnect();
+        stopCaptions = undefined;
+        start(player, trusted);
+      });
+      observer.observe(player, { attributes: true, attributeFilter: ["class"] });
+      stopCaptions = () => observer.disconnect();
       return;
     }
-    lastOriginal = text;
-    show(text, null);
-    lastId += 1;
-    if (isTop) {
-      void translate(text, null, lastId);
-    } else {
-      try {
-        win.parent?.postMessage(
-          { channel: CAPTION_CHANNEL, version: CAPTION_VERSION, type: "caption", text, id: lastId },
-          "*",
-        );
-      } catch {
-        /* no parent */
-      }
-    }
-  });
+    start(player, trusted);
+  }
 
-  const onMessage = (event: MessageEvent) => {
-    if (disposed || !isCaptionOrigin(event.origin)) return;
+  function start(player: HTMLElement, trusted: boolean) {
+    const cc = player.querySelector<HTMLButtonElement>(".ytp-subtitles-button");
+    const video = player.querySelector<HTMLVideoElement>("video.html5-main-video") ?? player.querySelector("video");
+    const live = player.classList.contains("ytp-live") || video?.duration === Infinity
+      || !!player.querySelector(".ytp-live-badge")?.getClientRects().length;
+    const noCC = !cc || cc.disabled || cc.getAttribute("aria-disabled") === "true"
+      || win.getComputedStyle(cc).display === "none";
+    if (live || noCC) {
+      if (!trusted) return reset();
+      if (!video) return finishVoice("請先播放影片再開啟語音翻譯。");
+      display("", "正在啟動 LiveCaption…");
+      try {
+        stopVoice = captureVoice(video, translate, finishVoice, () => display("", "正在聆聽播放器聲音…"));
+      } catch {
+        finishVoice("無法擷取此影片的聲音，請確認影片正在播放且允許擷取。");
+      }
+      return;
+    }
+
+    if (cc.getAttribute("aria-pressed") === "false") {
+      autoCC = cc;
+      cc.click();
+    }
+    display("", "等待 YouTube 字幕…");
+    stopCaptions = observeCaptionText(player, (text) => translate(text));
+  }
+
+  function result(id: number, text: string, error?: string, progress?: number) {
+    if (id !== revision) return;
+    win.clearTimeout(timer);
+    if (progress !== undefined) {
+      overlay?.setNote(progress === 100 ? "正在載入語言包…" :
+        `正在下載語言包（${lastLanguage} → ${target}）${progress}%`);
+    } else if (error === "unavailable") {
+      overlay?.setNote("瀏覽器不支援此語言組合，目前僅顯示原文。");
+    } else if (error) {
+      const note = error === "downloadable" ? `首次翻譯需下載語言包（${lastLanguage} → ${target}）。`
+        : error === "timeout" ? "語言包載入已 30 秒沒有進度，請檢查網路後重試。"
+        : "Chrome 翻譯失敗，請重試。";
+      overlay?.setNote(note, {
+        label: error === "downloadable" ? "下載語言包" : "重試",
+        click: () => void translate(lastOriginal, true),
+      });
+    } else {
+      overlay?.setNote(null);
+      overlay?.update(lastOriginal, text);
+    }
+    if (stopVoice && !error && progress === undefined) timer = win.setTimeout(() => display(""), 8000);
+  }
+
+  async function translate(text: string, retry = false) {
+    display(text);
+    if (!text) return;
+    const id = revision;
+    timer = win.setTimeout(() => overlay?.setNote("正在翻譯…"), 1500);
+    try {
+      const sourceLanguage = retry ? lastLanguage : await detectSource(text, lastLanguage, !!stopVoice);
+      if (id !== revision) return;
+      if (!sourceLanguage) return result(id, "");
+      lastLanguage = sourceLanguage;
+      const activate = retry || (canDownload && win.navigator.userActivation?.isActive === true);
+      canDownload = false;
+      const parentOrigin = win.location.ancestorOrigins?.[0];
+      if (!isTop && parentOrigin && isCaptionOrigin(parentOrigin)) {
+        win.parent.postMessage({ ...header, type: "caption", text, id, activate, sourceLanguage }, parentOrigin);
+        return;
+      }
+      const out = await adapter.translate(text, sourceLanguage, activate, win,
+        (percent) => result(id, "", undefined, percent));
+      result(id, out);
+    } catch (error) {
+      result(id, "", (error as Error).message || "failed");
+    }
+  }
+
+  // Cross-origin embeds use the top frame's models, but render only in their own player.
+  const onMessage = async (event: MessageEvent) => {
+    if (!isCaptionOrigin(event.origin)) return;
     const msg = parseCaptionMessage(event.data);
     if (!msg) return;
-    if (isTop) {
-      if (msg.type === "caption" && event.source && event.source !== win) {
-        lastOriginal = msg.text;
-        lastId = msg.id;
-        show(msg.text, null);
-        void translate(msg.text, event.source, msg.id);
+    if (isTop && msg.type === "caption" && msg.sourceLanguage && event.source && event.source !== win) {
+      const frame = event.source as Window;
+      const reply = (text: string, error?: string, progress?: number) => frame.postMessage(
+        { ...header, type: "translation", text, id: msg.id, error, progress },
+        event.origin,
+      );
+      try {
+        const activate = msg.activate === true && win.navigator.userActivation?.isActive === true;
+        reply(await adapter.translate(msg.text, msg.sourceLanguage, activate, frame,
+          (percent) => reply("", undefined, percent)));
+      } catch (error) {
+        reply("", (error as Error).message || "failed");
       }
-    } else if (msg.type === "translation" && event.source === win.parent) {
-      show(lastOriginal, msg.text);
+    } else if (!isTop && (stopCaptions || stopVoice) && msg.type === "translation" && event.source === win.parent) {
+      result(msg.id, msg.text, msg.error, msg.progress);
     }
   };
   win.addEventListener("message", onMessage);
-
-  if (isTop) {
-    void adapter.availability().then((state) => {
-      if (!disposed) {
-        overlay.setNote(state === "available" ? null : `翻譯模型：${ state }（按「啟用翻譯」）`);
-      }
-    });
-  }
-
+  win.addEventListener("pagehide", reset);
+  doc.addEventListener("yt-navigate-start", reset);
   return () => {
-    disposed = true;
-    stopObserve();
+    doc.removeEventListener("yt-navigate-start", reset);
+    win.removeEventListener("pagehide", reset);
     win.removeEventListener("message", onMessage);
-    overlay.dispose();
+    control.dispose();
+    reset();
   };
 }

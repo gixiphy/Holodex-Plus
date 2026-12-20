@@ -17,6 +17,11 @@ describe("caption bridge", () => {
     expect(parseCaptionMessage({ ...own, type: "translation", text: "譯文" })).toMatchObject({
       text: "譯文",
     });
+    expect(parseCaptionMessage({ ...own, type: "translation", text: "", progress: 42 })).toMatchObject({ progress: 42 });
+    for (const progress of [-1, 101, NaN, "50", 0.5]) {
+      expect(parseCaptionMessage({ ...own, type: "translation", text: "", progress })).toBeNull();
+    }
+    expect(parseCaptionMessage({ ...own, type: "caption", text: "x", sourceLanguage: "ja!" })).toBeNull();
     expect(parseCaptionMessage({ ...own, type: "caption", text: 1 })).toBeNull();
     expect(parseCaptionMessage({ ...own, type: "ping", text: "x" })).toBeNull();
     expect(parseCaptionMessage({ ...own, channel: "other", type: "caption", text: "x" })).toBeNull();
@@ -32,7 +37,7 @@ describe("caption bridge", () => {
 
 describe("BuiltInTranslator", () => {
   it("reports unavailable instead of throwing when the API is absent", async () => {
-    await expect(new BuiltInTranslator("en", "zh-Hant").availability()).resolves.toBe(
+    await expect(new BuiltInTranslator("zh-Hant").availability("ja")).resolves.toBe(
       "unavailable",
     );
   });

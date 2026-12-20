@@ -18,12 +18,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   title.className = "text-2xl font-bold text-pink-500 mb-6";
   title.textContent = "Holodex+ Options";
 
-  const subtitle = document.createElement("h3");
-  subtitle.className = "text-lg font-bold text-red-500 mb-6";
-  subtitle.textContent = "[v3] Options below are work in progress!";
-
-  form.prepend(subtitle);
   form.prepend(title);
+
+  const setup = document.querySelector<HTMLDetailsElement>("#livecaption")!;
+  setup.open = location.hash === "#livecaption";
+  if ((await chrome.runtime.getPlatformInfo()).os === "mac" && chrome.runtime.getManifest().permissions?.includes("nativeMessaging")) {
+    document.getElementById("livecaption-mac")!.hidden = false;
+    document.querySelector<HTMLAnchorElement>("#livecaption-download")!.href =
+      chrome.runtime.getURL("install-livecaption.sh");
+    document.getElementById("livecaption-command")!.textContent =
+      `bash "$HOME/Downloads/install-livecaption.sh" ${chrome.runtime.id}`;
+  }
 
   for (const [ option, defaultValue ] of entries(Options.schema())) {
     const container = document.createElement("div");

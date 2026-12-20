@@ -1,7 +1,7 @@
 /** Watch YouTube's caption segment text without touching YouTube internals. */
 
 export function observeCaptionText(
-  doc: Document,
+  player: HTMLElement,
   onChange: (text: string) => void,
 ): () => void {
   let last = "";
@@ -9,7 +9,7 @@ export function observeCaptionText(
 
   const read = () => {
     let text = "";
-    doc.querySelectorAll(".ytp-caption-segment").forEach((node) => {
+    player.querySelectorAll(".ytp-caption-segment").forEach((node) => {
       text += (node.textContent ?? "") + " ";
     });
     text = text.replace(/\s+/g, " ").trim();
@@ -18,13 +18,15 @@ export function observeCaptionText(
     onChange(text);
   };
 
+  read();
+
   const schedule = () => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(read, 120);
   };
 
   const observer = new MutationObserver(schedule);
-  observer.observe(doc.documentElement, {
+  observer.observe(player, {
     childList: true,
     subtree: true,
     characterData: true,
