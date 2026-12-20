@@ -487,14 +487,22 @@ describe("startAudioLockSettingsBridge", () => {
 });
 
 describe("options page form", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     storageLocal.clear();
-    document.body.innerHTML = '<form id="options"></form>';
+    const html = await import("../../src/pages/options/index.html?raw");
+    document.body.innerHTML = new DOMParser().parseFromString(html.default, "text/html").body.innerHTML;
+    vi.stubGlobal("chrome", { runtime: {
+      getPlatformInfo: async () => ({ os: "mac" }),
+      getManifest: () => ({ permissions: ["nativeMessaging"] }),
+      getURL: (path: string) => "chrome-extension://test/" + path,
+      id: "test",
+    } });
     vi.resetModules();
   });
 
   afterEach(() => {
     document.body.innerHTML = "";
+    vi.unstubAllGlobals();
   });
 
   it("renders existing options plus twitchAudioLock checkbox", async () => {
@@ -506,6 +514,9 @@ describe("options page form", () => {
         4,
       );
     });
+    expect(document.querySelector("#livecaption-command")?.textContent).toBe(
+      'bash "$HOME/Downloads/install-livecaption.sh" test',
+    );
     const labels = [...document.querySelectorAll("h2")].map((h) => h.textContent);
     expect(labels).toContain("Keep selected audio in multiview");
     expect(labels).toContain("Like Button on Holodex");

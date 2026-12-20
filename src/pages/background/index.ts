@@ -1,3 +1,4 @@
+import "./voice";
 import { openHolodexUrl } from "@utils";
 import {
   action,

@@ -5,6 +5,7 @@
   },
   "include": [
     "tests/audio-lock/**/*.ts",
+    "tests/captions/**/*.ts",
     "vitest.audio-lock.config.ts"
   ]
 }

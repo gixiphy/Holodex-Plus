@@ -8,7 +8,25 @@
   </head>
   <body>
     <div class="options">
-      <form id="options"></form>
+      <form id="options">
+        <details id="livecaption" class="rounded-lg bg-gray-800 p-4 text-sm" lang="zh-Hant">
+          <summary class="cursor-pointer text-lg font-bold text-pink-500">設定 LiveCaption 語音翻譯</summary>
+          <div class="mt-3 space-y-3">
+            <p>直播與沒有 CC 的影片需要本機語音辨識。一般影片的 CC 翻譯可直接使用。</p>
+            <div id="livecaption-mac" class="space-y-3" hidden>
+              <p>在 macOS 的 Google Chrome 只需安裝一次。安裝程式會下載 Python 環境、LiveCaption 和語音模型，並註冊 Chrome 本機啟動程式。請預留約 1 GB 空間。</p>
+              <ol class="list-decimal pl-5 space-y-2">
+                <li>確認已安裝 <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener" class="text-blue-400 underline">uv</a>。有 Homebrew 的話可執行 <code>brew install uv</code>。</li>
+                <li><a id="livecaption-download" download="install-livecaption.sh" class="text-blue-400 underline">下載安裝程式</a>，將檔案存到「下載項目」。</li>
+                <li>在「終端機」貼上並執行下方指令。</li>
+              </ol>
+              <code id="livecaption-command" class="block select-all break-all rounded bg-gray-900 p-3"></code>
+              <p>看到「安裝完成」後，回到播放器按翻譯鍵。最後一個播放器關閉翻譯時，擴充功能啟動的後端會一起停止。</p>
+            </div>
+            <p>也可依照 <a href="https://github.com/begin0808/LiveCaption#readme" target="_blank" rel="noopener" class="text-blue-400 underline">LiveCaption 安裝說明</a> 手動啟動本機後端，使用預設連接埠 8000。</p>
+          </div>
+        </details>
+      </form>
     </div>
     <script type="module" src="./index.ts"></script>
   </body>

@@ -7,8 +7,7 @@ const schema = {
   holodexButtonInYoutube: true,
   openHolodexInNewTab: true,
   twitchAudioLock: true,
-  bilingualCaptions: false,
-  captionSourceLanguage: "en",
+  bilingualCaptions: true,
   captionTargetLanguage: "zh-Hant",
   // openInHolodexContextMenu: false,
 };
@@ -37,17 +36,12 @@ const descriptions: Partial<Record<keyof Schema, Description>> = {
       "Prevent players from taking over audio when Holodex Mute Others is on. Use Holodex media controls to choose audio reliably. Changes apply to open Holodex tabs.",
   },
   bilingualCaptions: {
-    name: "即時雙語字幕",
-    description: "在 YouTube 與 Holodex 播放頁同時顯示原文與翻譯字幕（使用瀏覽器內建翻譯）。",
-  },
-  captionSourceLanguage: {
-    name: "字幕原文語言",
-    description: "要翻譯的字幕原文語言。",
-    choices: ["en", "ja", "zh-Hant"],
+    name: "顯示播放器翻譯按鈕",
+    description: "在 YouTube 播放器的字幕鍵旁顯示翻譯按鈕。每支影片預設關閉翻譯。變更後請重新整理播放頁。",
   },
   captionTargetLanguage: {
     name: "字幕翻譯語言",
-    description: "雙語字幕顯示的翻譯目標語言。",
+    description: "自動偵測原文語言。在 Chrome 點播放器翻譯按鈕即可開始或停止，直播和沒有 CC 的影片會使用本機 LiveCaption。首次使用請先完成上方設定。",
     choices: ["zh-Hant", "zh-Hans", "en", "ja"],
   },
   // openInHolodexContextMenu: {

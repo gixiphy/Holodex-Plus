@@ -1,3 +1,22 @@
+## Holodex Plus 播放器翻譯
+
+在桌面版 Chrome 載入 `dist_chrome`，更新後重新整理 YouTube 或 Holodex。按播放器右下角 CC 旁的翻譯圖示開始，再按一次停止。每支影片預設關閉，沒有啟用時不顯示翻譯或下載提示。按鈕可在擴充功能選項中隱藏。
+
+- 直播和沒有 CC 的影片會擷取所選播放器的音軌。按翻譯鍵會先連接本機 `127.0.0.1:8000` 的 LiveCaption，若服務尚未啟動，macOS 版 Chrome 會透過本機啟動程式啟動後端。受保護或禁止擷取的影片無法使用此模式。
+- 有 CC 的一般影片使用 YouTube 字幕，不需要 LiveCaption。若按下按鈕時正在播放片頭廣告，會等廣告結束再開始。
+- 預設翻成繁體中文。原文自動偵測，短句會參考文字特徵與同一播放器的前一句語言。無法判定或與目標語言相同時只顯示原文。目標語言可在擴充功能選項更改，重新整理後生效。
+- 首次使用時，若 Chrome 仍允許由播放器的點擊啟動下載，會自動下載所需語言包。否則請按字幕框的「下載語言包」。下載時會顯示進度並持續更新原文，完成後直接翻譯最新一句。連續 30 秒沒有進度時，請確認網路連線後按「重試」。
+
+Holodex 多視窗可在各播放器獨立開關。語音只送往本機 LiveCaption，擴充功能要求後端停用逐字稿儲存和雲端翻譯。翻譯使用 Chrome 內建語言包。
+
+### 首次設定 LiveCaption
+
+若尚未安裝，按字幕框的「設定 LiveCaption」或展開擴充功能選項的「設定 LiveCaption 語音翻譯」。在 macOS 上先安裝 [uv](https://docs.astral.sh/uv/getting-started/installation/)，再依設定頁指示下載安裝程式，執行含有當前擴充功能 ID 的指令。變更擴充功能 ID 後需重新執行。其他平台可按 [LiveCaption 文件](https://github.com/begin0808/LiveCaption#readme) 自行安裝並啟動預設連接埠的後端。
+
+安裝程式將 Python 環境、LiveCaption 與辨識模型放在 `~/Library/Application Support/Holodex-Plus/LiveCaption`，並向 Google Chrome 註冊 `net.holodex_plus.livecaption`。Chrome 只在使用語音翻譯時啟動它，並在最後一個播放器停止翻譯時關閉。已自行啟動的服務不受影響。解除安裝時，先停止翻譯，再移除上述目錄與 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/net.holodex_plus.livecaption.json`。
+
+---
+
 <div align="center">
 <img src="public/icon-128.png" alt="logo"/>
 <h1> Minimalist Chrome/Firefox Extension Boilerplate with<br/>React + Vite + TypeScript + TailwindCSS</h1>
