@@ -562,6 +562,89 @@ describe("late gestures", () => {
     expect(click).toHaveBeenCalledTimes(2);
   });
 
+  it.each(actions)("restores %s after a transition observed through getAnimations finishes", (label) => {
+    buildEmbed();
+    const controls = document.getElementById("player-controls")!;
+    const target = document.getElementById("bottom-area")!;
+    const animation = {
+      id: "",
+      playState: "running",
+      effect: { target },
+    };
+    let listed: unknown[] = [animation];
+    Object.defineProperty(controls, "getAnimations", {
+      configurable: true,
+      value: () => listed,
+    });
+    start("提示", label);
+    framesFor(3);
+    expectDisabled();
+
+    animation.playState = "finished";
+    listed = [];
+    const end = new Event("transitionend", { bubbles: true });
+    Object.defineProperty(end, "propertyName", { value: "opacity" });
+    target.dispatchEvent(end);
+    flushFrame();
+    expectDisabled();
+    framesFor(5);
+    expectEnabled();
+  });
+
+  it.each(actions)("keeps %s disabled until every parallel transition on the same node ends", (label) => {
+    buildEmbed();
+    start("提示", label);
+    framesFor(3);
+    expectEnabled();
+    const target = document.getElementById("bottom-area")!;
+    const dispatchTransition = (type: string, propertyName: string) => {
+      const event = new Event(type, { bubbles: true });
+      Object.defineProperty(event, "propertyName", { value: propertyName });
+      target.dispatchEvent(event);
+    };
+    dispatchTransition("transitionrun", "opacity");
+    dispatchTransition("transitionrun", "transform");
+    expectDisabled();
+    dispatchTransition("transitionend", "opacity");
+    framesFor(3);
+    expectDisabled();
+
+    dispatchTransition("transitionend", "transform");
+    flushFrame();
+    expectDisabled();
+    framesFor(2);
+    expectEnabled();
+  });
+
+  it.each(["transitioncancel", "animationcancel"])("keeps overlapping transitions disabled when only one ends by %s", (cancelType) => {
+    buildEmbed();
+    start();
+    framesFor(3);
+    const target = document.getElementById("bottom-area")!;
+    const dispatch = (type: string, field: "propertyName" | "animationName", value: string) => {
+      const event = new Event(type, { bubbles: true });
+      Object.defineProperty(event, field, { value });
+      target.dispatchEvent(event);
+    };
+    if (cancelType === "animationcancel") {
+      dispatch("animationstart", "animationName", "fade");
+      dispatch("animationstart", "animationName", "move");
+      dispatch("animationcancel", "animationName", "fade");
+      framesFor(3);
+      expectDisabled();
+      dispatch("animationend", "animationName", "move");
+    } else {
+      dispatch("transitionstart", "propertyName", "opacity");
+      dispatch("transitionstart", "propertyName", "transform");
+      dispatch("transitioncancel", "propertyName", "opacity");
+      framesFor(3);
+      expectDisabled();
+      dispatch("transitionend", "propertyName", "transform");
+    }
+    framesFor(3);
+    expectEnabled();
+  });
+
   it("does not cancel Space released on an external button", () => {
     buildEmbed();
     start();

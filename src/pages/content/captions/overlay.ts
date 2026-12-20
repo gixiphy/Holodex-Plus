@@ -171,6 +171,27 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
   let awaitingRemeasure = false;
   let lastControlSignature = "";
   const activeTransitions = new Map<string, EventTarget>();
+  const transitionTargetIds = new WeakMap<Element, number>();
+  const runningAnimationIds = new WeakMap<object, number>();
+  let nextTransitionId = 0;
+
+  function transitionTargetId(target: Element) {
+    let id = transitionTargetIds.get(target);
+    if (id === undefined) {
+      id = ++nextTransitionId;
+      transitionTargetIds.set(target, id);
+    }
+    return id;
+  }
+
+  function runningAnimationId(animation: object) {
+    let id = runningAnimationIds.get(animation);
+    if (id === undefined) {
+      id = ++nextTransitionId;
+      runningAnimationIds.set(animation, id);
+    }
+    return id;
+  }
 
   const pointerGestures = new Map<number, ActionGesture>();
   let anonymousPointer: ActionGesture | null = null;
@@ -929,13 +950,19 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     if (!controls || typeof (controls as Element & { getAnimations?: () => Animation[] }).getAnimations !== "function") return;
     try {
       const animations = (controls as Element & { getAnimations: (options?: { subtree: boolean }) => Animation[] }).getAnimations({ subtree: true });
+      const current = new Set<string>();
       for (const animation of animations) {
-        if (animation.playState !== "running") continue;
+        if (animation.playState !== "running" && animation.playState !== "paused") continue;
         const effect = animation.effect as KeyframeEffect | null;
         const target = effect?.target;
         if (!(target instanceof Element) || !relevantControlTarget(target)) continue;
         if (target.matches(INTERNAL_PROGRESS) || target.closest(INTERNAL_PROGRESS)) continue;
-        activeTransitions.set(`running:${animation.id || "animation"}`, target);
+        const key = `running:${runningAnimationId(animation)}`;
+        current.add(key);
+        activeTransitions.set(key, target);
+      }
+      for (const name of [...activeTransitions.keys()]) {
+        if (name.startsWith("running:") && !current.has(name)) activeTransitions.delete(name);
       }
     } catch {
       // Animation inspection is optional when the platform does not expose it.
@@ -1166,17 +1193,19 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     if (target.matches(INTERNAL_PROGRESS) || target.closest(INTERNAL_PROGRESS)) return;
     const property = (event as TransitionEvent).propertyName;
     if (event.type.startsWith("transition") && property && !TRANSITION_PROPERTIES.has(property)) return;
-    const id = `${event.type.startsWith("animation") ? "animation" : "transition"}:${property || (event as AnimationEvent).animationName || ""}`;
-    const key = `${id}:${target.tagName}:${target.className}`;
+    const kind = event.type.startsWith("animation") ? "animation" : "transition";
+    const name = kind === "animation" ? (event as AnimationEvent).animationName || "" : property || "";
+    const pseudo = (event as TransitionEvent).pseudoElement || (event as AnimationEvent).pseudoElement || "";
+    const key = `${kind}:${name}:${pseudo}:${transitionTargetId(target)}`;
     if (event.type === "transitionrun" || event.type === "transitionstart" || event.type === "animationstart") {
       activeTransitions.set(key, target);
       revoke();
       layout({ countFrame: false });
     } else if (event.type === "transitionend" || event.type === "transitioncancel" || event.type === "animationend" || event.type === "animationcancel") {
       activeTransitions.delete(key);
-      for (const [name, owner] of activeTransitions) {
-        if (owner === target && name.startsWith(id.split(":")[0])) activeTransitions.delete(name);
-        if (owner instanceof Node && !owner.isConnected) activeTransitions.delete(name);
+      checkRunningAnimations();
+      for (const [entry, owner] of activeTransitions) {
+        if (owner instanceof Node && !owner.isConnected) activeTransitions.delete(entry);
       }
       stableFrames = 0;
       layout({ countFrame: false });
