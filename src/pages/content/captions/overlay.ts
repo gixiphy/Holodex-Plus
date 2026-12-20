@@ -625,7 +625,11 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     const confirmedExit = progress.exited;
 
     if (awaitingRemeasure) {
-      if (progressReliable || confirmedExit) {
+      // A measurable progress hit box, including a remaining red line and its slider,
+      // is enough to place caption text again. The complete progress combination
+      // only decides whether the caption action buttons may be enabled.
+      const measurableProgress = currentProgressTop !== null && progress.anchors.some((anchor) => anchor.isConnected);
+      if (measurableProgress || confirmedExit) {
         awaitingRemeasure = false;
       } else {
         pause = true;
@@ -640,7 +644,7 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
       if (lastProgressTop !== null && !progressReliable && !baselineChanged && !confirmedExit) {
         limitTop = Math.min(lastProgressTop, currentProgressTop);
       }
-      if (progressReliable || !hadProgressHistory || lastProgressTop === null) {
+      if (progressReliable || !hadProgressHistory || lastProgressTop === null || baselineChanged) {
         lastProgressTop = currentProgressTop;
       } else if (limitTop !== null) {
         lastProgressTop = limitTop;

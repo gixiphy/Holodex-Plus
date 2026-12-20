@@ -699,6 +699,80 @@ describe("coordinate changes and lifecycle", () => {
     expectDisabled();
   });
 
+  it.each(actions)("keeps captions above the same measurable red line after resizing and keeps %s disabled", (label) => {
+    const environment = (globalThis as typeof globalThis & {
+      jsdom?: { reconfigure(options: { url: string }): void };
+    }).jsdom;
+    const previousUrl = window.location.href;
+    environment?.reconfigure({ url: "https://www.youtube.com/embed/caption-resize" });
+    try {
+      document.body.innerHTML = `
+        <div id="movie_player" class="html5-video-player"><video class="html5-main-video"></video></div>
+        <div id="player-controls">
+          <div role="slider" aria-label="跳轉滑桿" class="progress-slider" aria-valuenow="10">
+            <yt-progress-bar-line class="ytProgressBarLineHost">
+              <div class="ytProgressBarLineProgressBarLine"></div>
+            </yt-progress-bar-line>
+          </div>
+        </div>`;
+      sizePlayer();
+      const player = playerElement();
+      const controls = document.getElementById("player-controls")!;
+      const slider = controls.querySelector<HTMLElement>('[role="slider"]')!;
+      const line = slider.querySelector<HTMLElement>("yt-progress-bar-line.ytProgressBarLineHost")!;
+      expect(window.location.hostname).toBe("www.youtube.com");
+      expect(window.location.pathname.startsWith("/embed/")).toBe(true);
+      expect(player.id).toBe("movie_player");
+      expect([...controls.children]).toEqual([slider]);
+      expect([...controls.querySelectorAll('[role="slider"]')]).toEqual([slider]);
+      expect(controls.querySelector(".ytPlayerProgressBarProgressBar")).toBeNull();
+      expect(controls.querySelector(".ytProgressBarPlayheadProgressBarPlayheadDot")).toBeNull();
+      expect(controls.querySelector(".player-bottom-controls-fullscreen-icon-visible-area")).toBeNull();
+      expect(controls.querySelector('[aria-label="分享"]')).toBeNull();
+      expect(slider.contains(line)).toBe(true);
+      setBox(controls, { x: 0, y: 0, w: 409, h: 253 });
+      setBox(slider, { x: 30, y: 157, w: 349, h: 44 });
+      setBox(line, { x: 30, y: 176, w: 349, h: 3 });
+      setBox(line.querySelector(".ytProgressBarLineProgressBarLine")!, { x: 30, y: 176, w: 349, h: 3 });
+
+      const click = vi.fn();
+      overlay = createCaptionOverlay(player);
+      overlay.update("原文", "譯文");
+      overlay.setNote("提示", { label, click });
+      framesFor(3);
+      expect(root().style.display).toBe("flex");
+      expect(root().getAttribute("data-original-visible")).toBe("true");
+      expect(captionBottom()).toBeLessThanOrEqual(149);
+      expectDisabled();
+
+      view = { width: 369, height: 185 };
+      sizePlayer(369, 185);
+      setBox(controls, { x: 0, y: 0, w: 369, h: 185 });
+      setBox(slider, { x: 30, y: 100, w: 309, h: 44 });
+      setBox(line, { x: 30, y: 119, w: 309, h: 3 });
+      const inner = line.querySelector(".ytProgressBarLineProgressBarLine");
+      if (inner) setBox(inner, { x: 30, y: 119, w: 309, h: 3 });
+      window.dispatchEvent(new Event("resize"));
+      framesFor(4);
+
+      expect(document.getElementById("movie_player")).toBe(player);
+      expect(document.getElementById("player-controls")).toBe(controls);
+      expect(slider.isConnected).toBe(true);
+      expect(line.isConnected).toBe(true);
+      expect(controls.contains(slider)).toBe(true);
+      expect(root().style.display).toBe("flex");
+      expect(root().getAttribute("data-original-visible")).toBe("true");
+      expect(root().querySelector('[data-role="translated"]')?.textContent).toBe("譯文");
+      expect(captionBottom()).toBeLessThanOrEqual(92);
+      expect(Number.parseFloat(root().dataset.safeBottom ?? "")).toBeLessThanOrEqual(92);
+      expectDisabled();
+      button().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+      expect(click).not.toHaveBeenCalled();
+    } finally {
+      environment?.reconfigure({ url: previousUrl });
+    }
+  });
+
   it("keeps regular YouTube captions inside the player and its retry button usable", () => {
     document.body.innerHTML = `<div id="movie_player" class="html5-video-player"><video></video><div class="ytp-caption-window-container"></div></div>`;
     sizePlayer();
