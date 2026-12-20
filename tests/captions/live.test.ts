@@ -162,6 +162,84 @@ describe("automatic caption translation", () => {
     expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
   });
 
+  it("starts from a multiview thumbnail, allows cancellation and waits for the live toolbar", async () => {
+    const { toggle, stop } = await mountLivePlayer();
+    const video = document.querySelector("video")!;
+    document.querySelector(".ytp-right-controls")!.remove();
+    document.body.insertAdjacentHTML("beforeend", `
+      <div id="player-controls">
+        <div class="ytmCuedOverlayHost"><button class="ytmCuedOverlayPlayButton"></button></div>
+        <div class="player-controls-top"></div>
+      </div>`);
+    const top = document.querySelector(".player-controls-top")!;
+    const play = vi.fn();
+    document.querySelector(".ytmCuedOverlayPlayButton")!.addEventListener("click", play);
+    await vi.waitFor(() => expect(toggle.parentElement).toBe(top));
+    toggle.click();
+    expect(play).toHaveBeenCalledOnce();
+    toggle.click();
+    expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
+    video.dispatchEvent(new Event("playing"));
+    expect(captureVoice).not.toHaveBeenCalled();
+
+    toggle.click();
+    Object.defineProperties(video, { paused: { value: false }, readyState: { value: 4 } });
+    video.dispatchEvent(new Event("playing"));
+    expect(captureVoice).not.toHaveBeenCalled();
+    top.insertAdjacentHTML("beforeend", '<div class="player-controls-top-right"></div>');
+    await vi.waitFor(() => expect(captureVoice).toHaveBeenCalledOnce());
+    expect(toggle.parentElement).toBe(top.querySelector(".player-controls-top-right"));
+    expect(document.querySelectorAll(".hdx-translate-button")).toHaveLength(1);
+    toggle.click();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("follows the detached Holodex toolbar and toggles voice on its live video", async () => {
+    const { toggle, stop } = await mountLivePlayer();
+    const player = document.getElementById("movie_player")!;
+    player.classList.remove("ytp-live");
+    player.querySelector(".ytp-right-controls")!.remove();
+    document.body.insertAdjacentHTML("beforeend", `
+      <div id="player-controls">
+        <div class="player-controls-top-right">
+          <volume-controls></volume-controls>
+          <yt-closed-captions-toggle-button><button aria-pressed="false"></button></yt-closed-captions-toggle-button>
+        </div>
+        <div class="ytwPlayerTimeDisplayLiveDot"></div>
+      </div>`);
+    const bar = document.querySelector(".player-controls-top-right")!;
+    await vi.waitFor(() => expect(toggle.nextElementSibling).toBe(bar.querySelector("yt-closed-captions-toggle-button")));
+    toggle.click();
+    expect(vi.mocked(captureVoice).mock.calls[0][0]).toBe(player.querySelector("video"));
+    expect(document.querySelector("body > #hdx-bilingual-caption")).not.toBeNull();
+    bar.replaceChildren(document.createElement("yt-closed-captions-toggle-button"));
+    await vi.waitFor(() => expect(bar.firstElementChild).toBe(toggle));
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    toggle.click();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(document.querySelector("#hdx-bilingual-caption")).toBeNull();
+  });
+
+  it("uses the separate embed CC toggle for recordings and restores it on stop", async () => {
+    mockModels();
+    get.mockResolvedValueOnce(true).mockResolvedValueOnce("zh-Hant");
+    document.body.innerHTML = `
+      <div id="movie_player"><video></video><span class="ytp-caption-segment">ja こんにちは</span></div>
+      <div id="player-controls"><div class="player-controls-top-right">
+        <yt-closed-captions-toggle-button><button aria-pressed="false"></button></yt-closed-captions-toggle-button>
+      </div></div>`;
+    const cc = document.querySelector("button")!;
+    cc.onclick = () => cc.setAttribute("aria-pressed", String(cc.getAttribute("aria-pressed") !== "true"));
+    dispose = await startBilingualCaptions();
+    const toggle = document.querySelector<HTMLButtonElement>(".hdx-translate-button")!;
+    toggle.click();
+    expect(cc.getAttribute("aria-pressed")).toBe("true");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("譯文 ja こんにちは"));
+    expect(captureVoice).not.toHaveBeenCalled();
+    toggle.click();
+    expect(cc.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("allows cancelling during preroll and tears down the player on navigation", async () => {
     const { toggle, stop } = await mountLivePlayer();
     const player = document.getElementById("movie_player")!;
