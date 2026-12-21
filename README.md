@@ -1,6 +1,6 @@
 ## Holodex Plus 播放器翻譯
 
-在桌面版 Chrome 載入 `dist_chrome`，更新後重新整理 YouTube 或 Holodex。按播放器 CC 旁的翻譯圖示開始，再按一次停止。新版 Holodex 嵌入播放器的翻譯鍵在右上角，YouTube 一般播放頁則在右下角。每支影片預設關閉，沒有啟用時不顯示翻譯或下載提示。按鈕可在擴充功能選項中隱藏。
+在桌面版 Chrome 載入 `dist_chrome`，更新後重新整理 YouTube、Twitch 或 Holodex。按播放器 CC 旁的翻譯圖示開始，再按一次停止。新版 Holodex 嵌入播放器的翻譯鍵在右上角，YouTube 一般播放頁則在右下角。Twitch 播放頁與 Holodex 的 Twitch 播放器，翻譯鍵都在右下控制群組的最左側，一律使用本機 LiveCaption。每支影片預設關閉，沒有啟用時不顯示翻譯或下載提示。按鈕可在擴充功能選項中隱藏。
 
 - 直播和沒有 CC 的影片會擷取所選播放器的音軌。按翻譯鍵會先連接本機 `127.0.0.1:8000` 的 LiveCaption，若服務尚未啟動，macOS 版 Chrome 會透過本機啟動程式啟動後端。受保護或禁止擷取的影片無法使用此模式。
 - 有 CC 的一般影片使用 YouTube 字幕，不需要 LiveCaption。若按下按鈕時正在播放片頭廣告，會等廣告結束再開始。

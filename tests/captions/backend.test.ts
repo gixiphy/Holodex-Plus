@@ -70,6 +70,26 @@ it("offers setup if both the standalone server and the native host are missing",
   player.onDisconnect.addListener.mock.calls[0][0]();
 });
 
+it("serves YouTube and Twitch players only", () => {
+  const { sockets } = setup();
+  const from = (url: string) => {
+    const player = port();
+    player.sender.url = url;
+    const before = sockets.length;
+    connect(player);
+    const accepted = sockets.length > before;
+    if (accepted) player.onDisconnect.addListener.mock.calls[0][0]();
+    return accepted;
+  };
+  for (const url of [
+    "https://www.youtube.com/watch?v=x", "https://www.twitch.tv/channel", "https://player.twitch.tv/?channel=x",
+  ]) expect(from(url), url).toBe(true);
+  for (const url of [
+    "http://www.twitch.tv/channel", "https://www.twitch.tv.evil.example/", "https://clips.twitch.tv/x",
+    "https://evil.example/https://www.twitch.tv/",
+  ]) expect(from(url), url).toBe(false);
+});
+
 it.each([
   ["昨日 の 配信 で 話し た", "昨日の配信で話した"],
   ["今日 は 3 時間", "今日は3時間"],

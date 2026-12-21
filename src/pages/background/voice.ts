@@ -22,7 +22,7 @@ const CJK = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー";
 const cjkSpaces = new RegExp(`(?<=[${CJK}])\\s+(?=[${CJK}\\p{N}])|(?<=\\p{N})\\s+(?=[${CJK}])`, "gu");
 
 function isPlayer(url?: string) {
-  return !!url && /^https:\/\/([\w-]+\.)*youtube\.com\//.test(url);
+  return !!url && /^https:\/\/(([\w-]+\.)*youtube\.com|(www|player)\.twitch\.tv)\//.test(url);
 }
 
 runtime.onMessage.addListener((message, sender) => {

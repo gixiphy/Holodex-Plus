@@ -34,6 +34,7 @@ export function parseCaptionMessage(data: unknown): CaptionMessage | null {
 const ALLOWED_ORIGINS = new Set([
   "https://www.youtube.com",
   "https://youtube.com",
+  "https://player.twitch.tv",
   "https://www.holodex.net",
   "https://holodex.net",
   "http://localhost:8080",
