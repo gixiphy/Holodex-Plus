@@ -255,6 +255,21 @@ describe("twitch-embed", () => {
     expect(readTwitchIframeState(other)).toBe(null);
   });
 
+  it("twitch_state_listener_ignores_caption_messages", () => {
+    installTwitchStateListener(window, () => 1);
+    const iframe = document.createElement("iframe");
+    iframe.src = "https://player.twitch.tv/?channel=a";
+    document.body.appendChild(iframe);
+    const caption = {
+      channel: "hdx-bilingual-caption", version: 1, type: "caption", text: "x", id: 1, sourceLanguage: "ja",
+    };
+    dispatchTwitchState(iframe, {}, { data: caption });
+    expect(readTwitchIframeState(iframe)).toBe(null);
+    dispatchTwitchState(iframe, { muted: false, volume: 1 });
+    dispatchTwitchState(iframe, {}, { data: caption });
+    expect(readTwitchIframeState(iframe)).toMatchObject({ muted: false, volume: 1 });
+  });
+
   it("twitch_state_listener_rejects_untrusted_messages", () => {
     installTwitchStateListener(window, () => 1);
     const iframe = document.createElement("iframe");
