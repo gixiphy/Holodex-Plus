@@ -1,5 +1,5 @@
 type Translator = {
-  translate(text: string): Promise<string>;
+  translate(text: string, options: { signal: AbortSignal }): Promise<string>;
 };
 type LanguagePair = { sourceLanguage: string; targetLanguage: string };
 type CreateOptions = LanguagePair & { signal: AbortSignal; monitor(target: EventTarget): void };
@@ -19,17 +19,18 @@ function languageCode(language: string) {
 
 export async function detectSource(text: string, previous: string, voice: boolean) {
   if (!/\p{L}/u.test(text)) return "";
+  const script = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? "ja"
+    : /\p{Script=Hangul}/u.test(text) ? "ko" : "";
+  // shortcut: LiveCaption's SenseVoice only outputs Chinese, English, Japanese and Korean,
+  // revisit when the backend uses a model with more languages.
+  if (voice && (script || !/\p{Script=Han}/u.test(text))) return script || "en";
   const { languages, isReliable } = await chrome.i18n.detectLanguage(text);
   const best = languages[0]?.language;
   if (isReliable === false) {
-    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return "ja";
-    if (/\p{Script=Hangul}/u.test(text)) return "ko";
+    if (script) return script;
     // Short kanji-only replies like 大丈夫 are often classified as Chinese.
     if (previous === "ja" && text.length <= 10 && /\p{Script=Han}/u.test(text)) return "ja";
-    if (/^[\p{Script=Latin}\p{N}\p{P}\s]+$/u.test(text)) {
-      // English is the only Latin-script language in LiveCaption's SenseVoice model.
-      if (voice || previous === "en") return "en";
-    }
+    if (previous === "en" && /^[\p{Script=Latin}\p{N}\p{P}\s]+$/u.test(text)) return "en";
   }
   return best && best !== "und" ? languageCode(best) : "";
 }
@@ -48,11 +49,29 @@ function normalizeMeasurements(text: string) {
     });
 }
 
-type PendingCaption = { sourceLanguage: string; progress(percent: number): void };
+type PendingCaption = { sourceLanguage: string; progress(percent: number): void; wake(): void };
+
+async function runTranslation(translator: Translator, text: string) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Chrome may ignore the signal, so the race is what frees the queue.
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("failed"));
+      controller.abort();
+    }, 10000);
+  });
+  try {
+    return await Promise.race([timeout, translator.translate(text, { signal: controller.signal })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class BuiltInTranslator {
   private readonly instances = new Map<string, Promise<Translator>>();
   private readonly waiting = new Map<Window, PendingCaption>();
+  private readonly running = new Set<Window>();
   private readonly downloads = new Map<string, number>();
   private readonly stalled = new Set<string>();
 
@@ -71,23 +90,41 @@ export class BuiltInTranslator {
 
   async translate(text: string, sourceLanguage: string, activate: boolean, player: Window, progress: PendingCaption["progress"]) {
     const targetLanguage = languageCode(this.targetLanguage);
+    const superseded = this.waiting.get(player);
     this.waiting.delete(player);
+    superseded?.wake();
     if (!sourceLanguage || sourceLanguage === targetLanguage) return "";
 
-    const request = { sourceLanguage, progress };
+    const request: PendingCaption = { sourceLanguage, progress, wake() {} };
     this.waiting.set(player, request);
-    let instance = this.instances.get(sourceLanguage);
-    if (!instance) {
-      instance = this.create({ sourceLanguage, targetLanguage }, activate);
-      this.instances.set(sourceLanguage, instance);
-    }
+    let instance: Promise<Translator> | undefined;
     try {
-      const percent = this.downloads.get(sourceLanguage);
-      if (percent !== undefined) progress(percent);
-      const translator = await instance;
-      // Chrome translates sequentially. Skip lines superseded during the download.
-      if (this.waiting.get(player) !== request) return "";
-      return await translator.translate(sourceLanguage === "ja" ? normalizeMeasurements(text) : text);
+      for (;;) {
+        // Look the model up again after queueing: the line before may have discarded a hung one.
+        instance = this.instances.get(sourceLanguage);
+        if (!instance) {
+          instance = this.create({ sourceLanguage, targetLanguage }, activate);
+          this.instances.set(sourceLanguage, instance);
+        }
+        const percent = this.downloads.get(sourceLanguage);
+        if (percent !== undefined) progress(percent);
+        const translator = await instance;
+        // Chrome translates sequentially, so each player runs one line and queues only its newest.
+        if (this.waiting.get(player) !== request) return "";
+        if (this.running.has(player)) {
+          await new Promise<void>((resolve) => { request.wake = resolve; });
+          if (this.waiting.get(player) !== request) return "";
+          continue;
+        }
+        this.waiting.delete(player);
+        this.running.add(player);
+        try {
+          return await runTranslation(translator, sourceLanguage === "ja" ? normalizeMeasurements(text) : text);
+        } finally {
+          this.running.delete(player);
+          this.waiting.get(player)?.wake();
+        }
+      }
     } catch (error) {
       if (this.instances.get(sourceLanguage) === instance) this.instances.delete(sourceLanguage);
       throw error;

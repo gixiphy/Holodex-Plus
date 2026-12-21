@@ -1,7 +1,8 @@
 /** A single overlay showing the original caption plus its translation. */
 
 export interface CaptionOverlay {
-  update(original: string, translated: string | null): void;
+  /** Omit `translated` to keep the previous translation, dimmed as stale. */
+  update(original: string, translated?: string | null, stale?: boolean): void;
   setNote(note: string | null, action?: { label: string; click: (event: MouseEvent) => void }): void;
   dispose(): void;
 }
@@ -35,6 +36,8 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
   root.innerHTML =
     `<style>
       :is(.html5-video-player,body):has(> #hdx-bilingual-caption [data-role="original"]:not(:empty)) .ytp-caption-window-container{opacity:0}
+      /* The delay keeps fast translations from flickering. */
+      #hdx-bilingual-caption [data-stale]{opacity:.5;transition:opacity .2s .4s}
       @media (max-height:340px) {
         #hdx-bilingual-caption:has([data-role="translated"]:not(:empty)) [data-role="original"] {
           display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12px;
@@ -53,10 +56,12 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
   const enable = root.querySelector<HTMLButtonElement>('[data-role="enable"]');
 
   return {
-    update(text, replacement) {
+    update(text, replacement, stale = replacement === undefined) {
       root.style.display = text || note?.textContent ? "block" : "none";
       if (original) original.textContent = text;
       if (translated) {
+        translated.toggleAttribute("data-stale", stale);
+        if (replacement === undefined) return;
         translated.textContent = replacement ?? "";
         translated.style.display = replacement ? "block" : "none";
       }
