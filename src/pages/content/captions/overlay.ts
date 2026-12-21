@@ -806,7 +806,7 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     pausedForGeometry = false;
 
     const area = picture!;
-    let bottom = area.bottom - area.height * 0.05;
+    let bottom = area.bottom - area.height * 0.02;
     if (controls.limitTop !== null) bottom = Math.min(bottom, controls.limitTop - GAP);
     const topLimit = area.top + GAP;
     const available = bottom - topLimit;
