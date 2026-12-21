@@ -18,7 +18,7 @@ function launchBackend() {
 let backend: ReturnType<typeof launchBackend> | undefined;
 
 function isPlayer(url?: string) {
-  return !!url && /^https:\/\/([\w-]+\.)*youtube\.com\//.test(url);
+  return !!url && /^https:\/\/(([\w-]+\.)*youtube\.com|(www|player)\.twitch\.tv)\//.test(url);
 }
 
 runtime.onMessage.addListener((message, sender) => {

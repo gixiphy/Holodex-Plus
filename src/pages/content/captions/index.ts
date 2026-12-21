@@ -8,7 +8,7 @@ import {
 } from "./contracts";
 import { observeCaptionText } from "./observer";
 import { createCaptionOverlay, type CaptionOverlay } from "./overlay";
-import { installTranslationButton, previewPlayButton } from "./player";
+import { installTranslationButton, previewPlayButton, TWITCH_PLAYER } from "./player";
 import { BuiltInTranslator, detectSource } from "./translator";
 
 export async function startBilingualCaptions(win: Window = window): Promise<() => void> {
@@ -24,6 +24,8 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   let stopCaptions: (() => void) | undefined;
   let autoCC: HTMLButtonElement | undefined;
   let stopVoice: (() => void) | undefined;
+  let voiceVideo: HTMLVideoElement | undefined;
+  let stopWatching: (() => void) | undefined;
   let lastOriginal = "";
   let lastLanguage = "";
   let canDownload = false;
@@ -43,6 +45,9 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   function reset() {
     lastLanguage = "";
     canDownload = false;
+    stopWatching?.();
+    stopWatching = undefined;
+    voiceVideo = undefined;
     stopCaptions?.();
     stopCaptions = undefined;
     if (autoCC?.getAttribute("aria-pressed") === "true") autoCC.click();
@@ -72,6 +77,21 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     timer = win.setTimeout(reset, setup ? 20000 : 8000);
   }
 
+  // Twitch has no navigation event, and its mini player keeps the video without our button.
+  function watchTwitch(player: HTMLElement) {
+    const path = win.location.pathname;
+    const check = () => {
+      if (win.location.pathname !== path || !player.isConnected || voiceVideo?.isConnected === false) reset();
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(doc, { childList: true, subtree: true });
+    win.addEventListener("popstate", check);
+    return () => {
+      observer.disconnect();
+      win.removeEventListener("popstate", check);
+    };
+  }
+
   function toggle(player: HTMLElement, trusted: boolean) {
     if (stopVoice || stopCaptions) return reset();
 
@@ -79,14 +99,19 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     canDownload = trusted;
     overlay = createCaptionOverlay(player);
     control.setActive(true);
-    const play = previewPlayButton(doc);
+    const twitch = player.matches(TWITCH_PLAYER);
+    if (twitch) stopWatching = watchTwitch(player);
+    const play = twitch
+      ? player.querySelector<HTMLButtonElement>('[data-a-target="player-overlay-play-button"]')
+      : previewPlayButton(doc);
     const video = player.querySelector("video");
     if (play && video?.paused && !video.readyState) {
       if (!trusted) return reset();
       display("", "等待影片開始播放…");
       // The embed creates its CC and live controls separately from the playing event.
       const ready = () => {
-        if (video.paused || video.readyState < 2 || !doc.querySelector("#player-controls .player-controls-top-right")) return;
+        if (video.paused || video.readyState < 2) return;
+        if (!twitch && !doc.querySelector("#player-controls .player-controls-top-right")) return;
         cancel();
         stopCaptions = undefined;
         afterAds(player, trusted);
@@ -98,7 +123,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
         win.clearTimeout(timer);
       };
       stopCaptions = cancel;
-      observer.observe(doc.getElementById("player-controls")!, { childList: true, subtree: true });
+      if (!twitch) observer.observe(doc.getElementById("player-controls")!, { childList: true, subtree: true });
       video.addEventListener("playing", ready);
       timer = win.setTimeout(() => {
         cancel();
@@ -111,16 +136,23 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     afterAds(player, trusted);
   }
 
+  function inAd(player: HTMLElement) {
+    return player.matches(".ad-showing, .ad-interrupting")
+      || !!player.querySelector('[data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"]');
+  }
+
   function afterAds(player: HTMLElement, trusted: boolean) {
-    if (player.matches(".ad-showing, .ad-interrupting")) {
+    if (inAd(player)) {
       display("", "廣告結束後會自動開啟翻譯…");
       const observer = new MutationObserver(() => {
-        if (player.matches(".ad-showing, .ad-interrupting")) return;
+        if (inAd(player)) return;
         observer.disconnect();
         stopCaptions = undefined;
         start(player, trusted);
       });
-      observer.observe(player, { attributes: true, attributeFilter: ["class"] });
+      observer.observe(player, player.matches(TWITCH_PLAYER)
+        ? { childList: true, subtree: true }
+        : { attributes: true, attributeFilter: ["class"] });
       stopCaptions = () => observer.disconnect();
       return;
     }
@@ -141,6 +173,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       if (!trusted) return reset();
       if (!video) return finishVoice("請先播放影片再開啟語音翻譯。");
       display("", "正在啟動 LiveCaption…");
+      voiceVideo = video;
       try {
         stopVoice = captureVoice(video, translate, finishVoice, () => display("", "正在聆聽播放器聲音…"));
       } catch {

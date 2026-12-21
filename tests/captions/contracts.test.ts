@@ -28,10 +28,13 @@ describe("caption bridge", () => {
     expect(parseCaptionMessage({ ...own, version: 99, type: "caption", text: "x" })).toBeNull();
   });
 
-  it("only trusts YouTube and Holodex origins", () => {
+  it("only trusts YouTube, Holodex and embedded Twitch player origins", () => {
     expect(isCaptionOrigin("https://www.youtube.com")).toBe(true);
     expect(isCaptionOrigin("https://holodex.net")).toBe(true);
-    expect(isCaptionOrigin("https://evil.example")).toBe(false);
+    expect(isCaptionOrigin("https://player.twitch.tv")).toBe(true);
+    for (const origin of [
+      "https://evil.example", "https://www.twitch.tv", "http://player.twitch.tv", "https://player.twitch.tv.evil.example",
+    ]) expect(isCaptionOrigin(origin)).toBe(false);
   });
 });
 

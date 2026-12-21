@@ -37,7 +37,7 @@ const descriptions: Partial<Record<keyof Schema, Description>> = {
   },
   bilingualCaptions: {
     name: "顯示播放器翻譯按鈕",
-    description: "在 YouTube 播放器的字幕鍵旁顯示翻譯按鈕。每支影片預設關閉翻譯。變更後請重新整理播放頁。",
+    description: "在 YouTube 播放器的字幕鍵旁，以及 Twitch 播放器右下控制列顯示翻譯按鈕。每支影片預設關閉翻譯。變更後請重新整理播放頁。",
   },
   captionTargetLanguage: {
     name: "字幕翻譯語言",

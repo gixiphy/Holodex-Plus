@@ -16,7 +16,7 @@ export default mergeConfig(
           permissions: [...manifest.permissions, 'nativeMessaging'],
           web_accessible_resources: [{
             resources: ['live-caption-pcm.js'],
-            matches: ['https://*.youtube.com/*'],
+            matches: ['https://*.youtube.com/*', 'https://*.twitch.tv/*'],
           }],
           background: {
             service_worker: 'src/pages/background/index.ts',

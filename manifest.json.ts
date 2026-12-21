@@ -65,6 +65,14 @@ const manifest = {
       all_frames: true,
       run_at: "document_start",
     },
+    {
+      matches: ["https://www.twitch.tv/*", "https://player.twitch.tv/*"],
+      // Chat embeds and popouts have no player.
+      exclude_matches: ["https://www.twitch.tv/embed/*", "https://www.twitch.tv/popout/*"],
+      js: ["src/pages/content/twitch/contentScript.ts"],
+      all_frames: true,
+      run_at: "document_start",
+    },
   ],
   // "devtools_page": "src/pages/devtools/index.html",
   // "chrome_url_overrides": {
