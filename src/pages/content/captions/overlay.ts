@@ -1,7 +1,8 @@
 /** A single overlay showing the original caption plus its translation. */
 
 export interface CaptionOverlay {
-  update(original: string, translated: string | null): void;
+  /** Omit `translated` to keep the previous translation, dimmed as stale. */
+  update(original: string, translated?: string | null, stale?: boolean): void;
   setNote(note: string | null, action?: { label: string; click: (event: MouseEvent) => void }): void;
   dispose(): void;
 }
@@ -137,6 +138,8 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
   root.innerHTML =
     `<style>
       :is(.html5-video-player,body,:fullscreen):has(#${ID}[data-original-visible="true"]) .ytp-caption-window-container{opacity:0}
+      /* The delay keeps fast translations from flickering. */
+      #${ID} [data-stale]{opacity:.5;transition:opacity .2s .4s}
       #${ID} [data-role="original"],#${ID} [data-role="translated"],#${ID} [data-role="note"]{overflow:hidden}
     </style>` +
     `<div data-role="original" style="${pill};color:#fff"></div>` +
@@ -1316,9 +1319,10 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
   layout({ countFrame: false });
 
   return {
-    update(text, replacement) {
+    update(text, replacement, stale = replacement === undefined) {
       originalText = text;
-      translatedText = replacement ?? "";
+      if (replacement !== undefined) translatedText = replacement ?? "";
+      translated.toggleAttribute("data-stale", stale);
       writeContent();
       layout({ countFrame: false });
     },

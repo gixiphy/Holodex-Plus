@@ -17,6 +17,10 @@ function launchBackend() {
 
 let backend: ReturnType<typeof launchBackend> | undefined;
 
+const CJK = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー";
+// SenseVoice separates Japanese tokens with spaces. Numbers keep the spaces between them.
+const cjkSpaces = new RegExp(`(?<=[${CJK}])\\s+(?=[${CJK}\\p{N}])|(?<=\\p{N})\\s+(?=[${CJK}])`, "gu");
+
 function isPlayer(url?: string) {
   return !!url && /^https:\/\/(([\w-]+\.)*youtube\.com|(www|player)\.twitch\.tv)\//.test(url);
 }
@@ -83,7 +87,7 @@ runtime.onConnect.addListener((port) => {
         if (message.event === "error") {
           port.postMessage({ error: "LiveCaption 辨識失敗，請檢查後端模型。" });
         } else if (message.event === "subtitle" && typeof message.text_raw === "string") {
-          const text = message.text_raw.trim();
+          const text = message.text_raw.trim().replace(cjkSpaces, "");
           if (text) port.postMessage({ text });
         }
       } catch {

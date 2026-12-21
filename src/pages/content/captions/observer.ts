@@ -6,8 +6,11 @@ export function observeCaptionText(
 ): () => void {
   let last = "";
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let deadline = 0;
 
   const read = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
     let text = "";
     player.querySelectorAll(".ytp-caption-segment").forEach((node) => {
       text += (node.textContent ?? "") + " ";
@@ -21,8 +24,12 @@ export function observeCaptionText(
   read();
 
   const schedule = () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(read, 120);
+    // Unrelated player updates must not postpone a caption for more than 300 ms.
+    const now = Date.now();
+    if (!timer) deadline = now + 300;
+    else if (now >= deadline) return;
+    else clearTimeout(timer);
+    timer = setTimeout(read, Math.min(120, deadline - now));
   };
 
   const observer = new MutationObserver(schedule);

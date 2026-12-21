@@ -30,6 +30,8 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   let lastLanguage = "";
   let canDownload = false;
   let revision = 0;
+  // Newest revision whose outcome is on screen. Older results must not replace it.
+  let appliedRevision = 0;
   let timer: number | undefined;
 
   const control = installTranslationButton(doc, toggle);
@@ -38,7 +40,8 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     win.clearTimeout(timer);
     revision++;
     lastOriginal = text;
-    overlay?.update(text, null);
+    if (!text) appliedRevision = revision;
+    overlay?.update(text, text ? undefined : null);
     overlay?.setNote(note);
   }
 
@@ -191,8 +194,17 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   }
 
   function result(id: number, text: string, error?: string, progress?: number) {
-    if (id !== revision) return;
+    if (id !== revision) {
+      // A line that finishes behind the speaker is still useful, but stays dimmed.
+      if (!text || id > revision || id <= appliedRevision) return;
+      appliedRevision = id;
+      overlay?.update(lastOriginal, text, true);
+      return;
+    }
     win.clearTimeout(timer);
+    // A download is not this line's outcome yet, but it still outranks older lines.
+    appliedRevision = progress === undefined ? id : id - 1;
+    overlay?.update(lastOriginal, text);
     if (progress !== undefined) {
       overlay?.setNote(progress === 100 ? "正在載入語言包…" :
         `正在下載語言包（${lastLanguage} → ${target}）${progress}%`);
@@ -208,7 +220,6 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       });
     } else {
       overlay?.setNote(null);
-      overlay?.update(lastOriginal, text);
     }
     if (stopVoice && !error && progress === undefined) timer = win.setTimeout(() => display(""), 8000);
   }

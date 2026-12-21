@@ -23,10 +23,11 @@ function setup() {
   const host = port();
   const connectNative = vi.fn(() => host);
   vi.stubGlobal("chrome", { runtime: { connectNative } });
-  const sockets: { url: string; onclose(): Promise<void>; onopen(): void }[] = [];
+  const sockets: { url: string; onclose(): Promise<void>; onopen(): void; onmessage(event: { data: string }): void }[] = [];
   vi.stubGlobal("WebSocket", class {
     onclose = vi.fn();
     onopen = vi.fn();
+    onmessage = vi.fn();
     close = vi.fn();
     send = vi.fn();
     constructor(public url: string) { sockets.push(this); }
@@ -87,4 +88,21 @@ it("serves YouTube and Twitch players only", () => {
     "http://www.twitch.tv/channel", "https://www.twitch.tv.evil.example/", "https://clips.twitch.tv/x",
     "https://evil.example/https://www.twitch.tv/",
   ]) expect(from(url), url).toBe(false);
+});
+
+it.each([
+  ["昨日 の 配信 で 話し た", "昨日の配信で話した"],
+  ["今日 は 3 時間", "今日は3時間"],
+  ["オー バー", "オーバー"],
+  ["人 々", "人々"],
+  ["Hello world", "Hello world"],
+  ["안녕 하세요", "안녕 하세요"],
+  ["2 3", "2 3"],
+])("removes recognizer spacing only around Chinese and Japanese characters: %s", (raw, text) => {
+  const { sockets } = setup();
+  const player = port();
+  connect(player);
+  sockets[0].onmessage({ data: JSON.stringify({ event: "subtitle", text_raw: raw }) });
+  expect(player.postMessage).toHaveBeenCalledWith({ text });
+  player.onDisconnect.addListener.mock.calls[0][0]();
 });
