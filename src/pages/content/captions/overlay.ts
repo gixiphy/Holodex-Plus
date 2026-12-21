@@ -806,14 +806,14 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     pausedForGeometry = false;
 
     const area = picture!;
-    let bottom = area.bottom - GAP;
+    let bottom = area.bottom - area.height * 0.10;
     if (controls.limitTop !== null) bottom = Math.min(bottom, controls.limitTop - GAP);
     const topLimit = area.top + GAP;
     const available = bottom - topLimit;
     const maxWidth = Math.max(0, area.width - GAP * 2);
 
     const viewHeight = area.height;
-    const font = Math.max(11, Math.min(16, viewHeight * 0.048));
+    const font = Math.max(11, viewHeight * 0.03);
     const line = font * 1.4 + 4;
     const buttonHeight = Math.max(enable.offsetHeight || 0, 28) + 6;
 
