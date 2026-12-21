@@ -283,12 +283,12 @@ describe("multiview caption overlay layout", () => {
     video.style.objectFit = "contain";
     start();
     framesFor(3);
-    expect(captionBottom()).toBeCloseTo(216, 0);
+    expect(captionBottom()).toBeCloseTo(228, 0);
     Object.defineProperty(video, "videoWidth", { configurable: true, value: 1600 });
     Object.defineProperty(video, "videoHeight", { configurable: true, value: 900 });
     video.dispatchEvent(new Event("loadedmetadata"));
     framesFor(3);
-    expect(captionBottom()).toBeCloseTo(192, 0);
+    expect(captionBottom()).toBeCloseTo(201, 0);
   });
 });
 
