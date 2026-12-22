@@ -288,7 +288,7 @@ describe("multiview caption overlay layout", () => {
     Object.defineProperty(video, "videoHeight", { configurable: true, value: 900 });
     video.dispatchEvent(new Event("loadedmetadata"));
     framesFor(3);
-    expect(captionBottom()).toBeCloseTo(202, 0);
+    expect(captionBottom()).toBeCloseTo(232, 0);
   });
 });
 

@@ -806,8 +806,10 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     pausedForGeometry = false;
 
     const area = picture!;
-    // Flush to the picture bottom, matching the Twitch overlay.
-    let bottom = area.bottom - GAP;
+    // Embedded players frame the picture with the iframe window itself; the video
+    // element inside leaves room for the host controls, so its box sits too high.
+    const frameBottom = embedded ? viewport().height : area.bottom;
+    let bottom = frameBottom - GAP;
     if (controls.limitTop !== null) bottom = Math.min(bottom, controls.limitTop - GAP);
     const topLimit = area.top + GAP;
     const available = bottom - topLimit;
