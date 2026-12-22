@@ -814,7 +814,7 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     // Embedded YouTube matches the Twitch embed's caption height: a fixed share of
     // the picture, never lifted by the host controls (that clamp hid every tune).
     const frameBottom = framed && !embedded ? viewport().height : area.bottom;
-    let bottom = frameBottom - (embedded ? area.height * 0.18 : GAP);
+    let bottom = frameBottom - (embedded ? area.height * 0.08 : GAP);
     if (controls.limitTop !== null && !embedded) bottom = Math.min(bottom, controls.limitTop - GAP);
     const topLimit = area.top + GAP;
     const available = bottom - topLimit;
