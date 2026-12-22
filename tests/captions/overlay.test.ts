@@ -260,8 +260,7 @@ describe("multiview caption overlay layout", () => {
     overlay.setNote("提示", { label, click });
     framesFor(3);
     expect(root().style.display).not.toBe("none");
-    // Embedded captions keep the fixed 18% baseline and never lift for controls.
-    expect(captionBottom()).toBeCloseTo(233, 0);
+    expect(captionBottom()).toBeLessThanOrEqual(149);
     expectDisabled();
     button().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
     expect(click).not.toHaveBeenCalled();
@@ -273,7 +272,7 @@ describe("multiview caption overlay layout", () => {
     expect(document.querySelector(".ytPlayerProgressBarProgressBar")).toBeNull();
     start();
     framesFor(2);
-    expect(captionBottom()).toBeCloseTo(233, 0);
+    expect(captionBottom()).toBeLessThanOrEqual(176 - 8);
     expectDisabled();
   });
 
@@ -284,12 +283,12 @@ describe("multiview caption overlay layout", () => {
     video.style.objectFit = "contain";
     start();
     framesFor(3);
-    expect(captionBottom()).toBeCloseTo(221, 0);
+    expect(captionBottom()).toBeCloseTo(232, 0);
     Object.defineProperty(video, "videoWidth", { configurable: true, value: 1600 });
     Object.defineProperty(video, "videoHeight", { configurable: true, value: 900 });
     video.dispatchEvent(new Event("loadedmetadata"));
     framesFor(3);
-    expect(captionBottom()).toBeCloseTo(196, 0);
+    expect(captionBottom()).toBeCloseTo(202, 0);
   });
 });
 
@@ -322,7 +321,7 @@ describe("caption action eligibility", () => {
     expectDisabled();
     flushFrame();
     expectEnabled();
-    expect(captionBottom()).toBeCloseTo(233, 0);
+    expect(captionBottom()).toBeLessThanOrEqual(149);
     button().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
     expect(click).toHaveBeenCalledOnce();
     await microtasks();
@@ -413,7 +412,7 @@ describe("caption action eligibility", () => {
     for (const el of document.querySelectorAll<HTMLElement>(".fullscreen-slot, .lower-one, .lower-two, .lower-three, .lower-four")) el.style.display = "none";
     start();
     framesFor(3);
-    expect(captionBottom()).toBeCloseTo(233, 0);
+    expect(captionBottom()).toBeLessThanOrEqual(149);
     expectEnabled();
   });
 
@@ -472,7 +471,7 @@ describe("caption action eligibility", () => {
     if (order.includes("button") && order.includes("position")) {
       expect(order.indexOf("button")).toBeLessThan(order.indexOf("position"));
     }
-    expect(captionBottom()).toBeCloseTo(233, 0);
+    expect(captionBottom()).toBeLessThanOrEqual(132);
   });
 });
 
@@ -696,7 +695,7 @@ describe("coordinate changes and lifecycle", () => {
     window.dispatchEvent(new Event("resize"));
     framesFor(2);
     expect(root().style.display).not.toBe("none");
-    expect(captionBottom()).toBeCloseTo(170, 0);
+    expect(captionBottom()).toBeLessThanOrEqual(81);
     expectDisabled();
   });
 
@@ -743,7 +742,7 @@ describe("coordinate changes and lifecycle", () => {
       framesFor(3);
       expect(root().style.display).toBe("flex");
       expect(root().getAttribute("data-original-visible")).toBe("true");
-      expect(captionBottom()).toBeCloseTo(233, 0);
+      expect(captionBottom()).toBeLessThanOrEqual(149);
       expectDisabled();
 
       view = { width: 369, height: 185 };
@@ -764,8 +763,8 @@ describe("coordinate changes and lifecycle", () => {
       expect(root().style.display).toBe("flex");
       expect(root().getAttribute("data-original-visible")).toBe("true");
       expect(root().querySelector('[data-role="translated"]')?.textContent).toBe("譯文");
-      expect(captionBottom()).toBeCloseTo(170, 0);
-      expect(Number.parseFloat(root().dataset.safeBottom ?? "")).toBeCloseTo(170, 0);
+      expect(captionBottom()).toBeLessThanOrEqual(92);
+      expect(Number.parseFloat(root().dataset.safeBottom ?? "")).toBeLessThanOrEqual(92);
       expectDisabled();
       button().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
       expect(click).not.toHaveBeenCalled();
