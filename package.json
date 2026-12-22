@@ -1,6 +1,6 @@
 {
   "name": "holodex-plus",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "A simple chrome & firefox extension template with Vite, React, TypeScript and Tailwind CSS.",
   "license": "MIT",
   "repository": {
