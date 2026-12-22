@@ -97,6 +97,9 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
   doc.getElementById(ID)?.remove();
 
   const embedUrl = /youtube(?:-nocookie)?\.com$/.test(win.location.hostname) && win.location.pathname.startsWith("/embed/");
+  // A player inside an iframe (Holodex embeds YouTube and Twitch) frames the picture
+  // with the iframe window; the video element inside leaves room for host controls.
+  const framed = win.top !== win;
   let embedded = !!doc.getElementById("player-controls") || embedUrl;
 
   const root = doc.createElement("div");
@@ -808,7 +811,7 @@ export function createCaptionOverlay(player: HTMLElement): CaptionOverlay {
     const area = picture!;
     // Embedded players frame the picture with the iframe window itself; the video
     // element inside leaves room for the host controls, so its box sits too high.
-    const frameBottom = embedded ? viewport().height : area.bottom;
+    const frameBottom = framed || embedded ? viewport().height : area.bottom;
     let bottom = frameBottom - GAP;
     if (controls.limitTop !== null) bottom = Math.min(bottom, controls.limitTop - GAP);
     const topLimit = area.top + GAP;
