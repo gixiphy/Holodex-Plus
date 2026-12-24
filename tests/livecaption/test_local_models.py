@@ -915,6 +915,129 @@ class LocalModelsTest(unittest.TestCase):
         self.assertIn(dylib.resolve(), found)
         self.assertNotIn(stray.resolve(), found)
 
+    def test_installer_checks_components_in_the_terminal(self):
+        self.assertIn("prepare_installed", INSTALLER)
+        self.assertIn("component-checks.json", extract("LOCALPY", "LOCALPY"))
+        self.assertNotIn("xattr -d", INSTALLER)
+
+    def test_use_without_a_saved_check_does_not_load_components(self):
+        self.place_llama()
+        self.arm64()
+        calls = []
+        self.models.hooks["prepare_exec"] = lambda item: calls.append(item)
+        for _ in range(5):
+            with self.assertRaises(RuntimeError) as caught:
+                asyncio.run(self.models.ensure_llama())
+            self.assertIn("尚未檢查", str(caught.exception))
+            self.assertIn("請重跑安裝指令", str(caught.exception))
+        (self.models.MODELS / "ggml-small-q5_1.bin").write_bytes(b"model")
+        with self.assertRaises(RuntimeError) as caught:
+            asyncio.run(self.models.ensure_prepared("whisper-small"))
+        self.assertIn("尚未檢查", str(caught.exception))
+        self.assertEqual(calls, [])
+
+    def test_saved_check_survives_restart_until_component_files_change(self):
+        binary = self.place_llama()
+        self.arm64()
+        calls = []
+        self.models.hooks["prepare_exec"] = lambda item: calls.append(item)
+        self.assertEqual(asyncio.run(self.models.prepare_item("hy-mt3")), {"ok": True})
+        self.assertTrue((self.dir / "component-checks.json").is_file())
+        self.models.checks.clear()
+        asyncio.run(self.models.ensure_prepared("hy-mt3"))
+        self.assertEqual(calls, ["hy-mt3"])
+        binary.write_text("changed-llama")
+        self.models.checks.clear()
+        with self.assertRaises(RuntimeError) as caught:
+            asyncio.run(self.models.ensure_llama())
+        self.assertIn("尚未檢查", str(caught.exception))
+        self.assertEqual(calls, ["hy-mt3"])
+
+    def test_failed_check_survives_restart_without_rerunning(self):
+        self.place_llama()
+        self.arm64()
+        calls = []
+
+        def bad(item):
+            calls.append(item)
+            raise RuntimeError("no")
+
+        self.models.hooks["prepare_exec"] = bad
+        failed = asyncio.run(self.models.prepare_item("hy-mt3"))
+        self.assertFalse(failed["ok"])
+        self.models.checks.clear()
+        for _ in range(20):
+            with self.assertRaises(RuntimeError) as caught:
+                asyncio.run(self.models.ensure_llama())
+            self.assertIn("請重跑安裝指令", str(caught.exception))
+        self.assertEqual(calls, ["hy-mt3"])
+
+    def test_voice_socket_reports_whisper_prepare_failure(self):
+        self.arm64()
+        (self.models.MODELS / "ggml-small-q5_1.bin").write_bytes(b"model")
+        self.models.hooks["prepare_exec"] = lambda _item: (_ for _ in ()).throw(RuntimeError("no"))
+        failed = asyncio.run(self.models.prepare_item("whisper-small"))
+        self.assertFalse(failed["ok"])
+        loaded = []
+        self.models.hooks["whisper_factory"] = lambda _name: loaded.append(True)
+
+        async def run():
+            incoming = asyncio.Queue()
+            outgoing = []
+
+            async def send(message):
+                outgoing.append(message)
+
+            task = asyncio.create_task(self.models.handle(
+                {"type": "websocket", "path": "/holodex/voice", "query_string": b"model=whisper-small&speakers=0"},
+                incoming.get,
+                send,
+            ))
+            await incoming.put({"type": "websocket.connect"})
+            await asyncio.sleep(0.05)
+            await incoming.put({"type": "websocket.disconnect"})
+            await task
+            return outgoing
+
+        outgoing = asyncio.run(run())
+        messages = [json.loads(item["text"]) for item in outgoing if item.get("text")]
+        errors = [item.get("message", "") for item in messages if item.get("event") == "error"]
+        self.assertTrue(errors)
+        self.assertIn("請重跑安裝指令", errors[0])
+        self.assertNotIn("本機辨識失敗", errors[0])
+        self.assertEqual(loaded, [])
+
+    def test_voice_socket_reports_unchecked_whisper_without_loading(self):
+        self.arm64()
+        (self.models.MODELS / "ggml-small-q5_1.bin").write_bytes(b"model")
+        calls = []
+        self.models.hooks["prepare_exec"] = lambda item: calls.append(item)
+
+        async def run():
+            incoming = asyncio.Queue()
+            outgoing = []
+
+            async def send(message):
+                outgoing.append(message)
+
+            task = asyncio.create_task(self.models.handle(
+                {"type": "websocket", "path": "/holodex/voice", "query_string": b"model=whisper-small&speakers=0"},
+                incoming.get,
+                send,
+            ))
+            await incoming.put({"type": "websocket.connect"})
+            await asyncio.sleep(0.05)
+            await incoming.put({"type": "websocket.disconnect"})
+            await task
+            return outgoing
+
+        outgoing = asyncio.run(run())
+        messages = [json.loads(item["text"]) for item in outgoing if item.get("text")]
+        errors = [item.get("message", "") for item in messages if item.get("event") == "error"]
+        self.assertTrue(errors)
+        self.assertIn("尚未檢查", errors[0])
+        self.assertEqual(calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

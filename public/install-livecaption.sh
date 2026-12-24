@@ -291,6 +291,9 @@ checks: dict[str, dict] = {}
 prepare_tasks: dict[str, asyncio.Task] = {}
 whisper_files_cache: list[Path] | None = None
 RERUN = "請重跑安裝指令"
+UNCHECKED = "元件尚未檢查，請開啟設定頁的本機模型，或" + RERUN
+PREPARE_TIMEOUT = 120
+CHECK_FILE = "component-checks.json"
 
 
 def _quarantine_marked(path: Path) -> bool:
@@ -473,8 +476,9 @@ def model_status():
             "state": state,
             **extra,
         }
-        if key in checks:
-            row["check"] = checks[key]
+        check = visible_check(key)
+        if check:
+            row["check"] = check
         items.append(row)
     device = whisper_device_label()
     return {"event": "models", "items": items, "whisperDevice": device}
@@ -694,7 +698,12 @@ async def voice_socket(scope, receive, send):
     speakers_held = False
     try:
         if model.startswith("whisper"):
-            await ensure_prepared(model)
+            try:
+                await ensure_prepared(model)
+            except RuntimeError as error:
+                await ws.json({"event": "error", "message": str(error) or UNCHECKED})
+                await ws.close(1011)
+                return
             whisper_held = await acquire_whisper(model)
         if speakers == "1":
             await acquire_speakers()
@@ -1413,10 +1422,90 @@ def run_prepare(item: str) -> None:
     else:
         command = [sys.executable, "-c", "import _pywhispercpp"]
     completed = subprocess.run(
-        command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=PREPARE_TIMEOUT, check=False,
     )
     if completed.returncode != 0:
         raise RuntimeError("prepare failed")
+
+
+def component_fingerprint(item: str) -> dict:
+    files = {}
+    for path in sorted(component_files(item), key=lambda entry: str(entry)):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        try:
+            key = str(path.resolve().relative_to(BASE.resolve()))
+        except ValueError:
+            key = str(path.resolve())
+        files[key] = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+    return files
+
+
+def _check_path() -> Path:
+    return BASE / CHECK_FILE
+
+
+def _read_saved_checks() -> dict:
+    path = _check_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_saved_check(item: str, record: dict) -> None:
+    data = _read_saved_checks()
+    data[item] = record
+    path = _check_path()
+    temporary = path.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        temporary.replace(path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+
+
+def stored_check(item: str) -> dict | None:
+    current = checks.get(item)
+    if current and current.get("state") == "checking":
+        return current
+    record = current if current and current.get("state") in ("ready", "failed") else None
+    if record is None:
+        saved = _read_saved_checks().get(item)
+        if isinstance(saved, dict) and saved.get("state") in ("ready", "failed"):
+            record = saved
+            checks[item] = saved
+    if not record:
+        return None
+    if record.get("files") != component_fingerprint(item):
+        checks.pop(item, None)
+        return None
+    return record
+
+
+def visible_check(item: str) -> dict | None:
+    if item not in PREPARE_ITEMS:
+        return None
+    record = stored_check(item)
+    if not record:
+        return None
+    shown = {"state": record["state"]}
+    if record.get("reason"):
+        shown["reason"] = record["reason"]
+    return shown
+
+
+def remember_check(item: str, state: str, reason: str | None = None) -> None:
+    record = {"state": state, "files": component_fingerprint(item)}
+    if reason:
+        record["reason"] = reason
+    checks[item] = record
+    _write_saved_check(item, record)
 
 
 async def prepare_item(item: str) -> dict:
@@ -1438,19 +1527,19 @@ async def _prepare_item(item: str) -> dict:
     checks[item] = {"state": "checking"}
     reason = unavailable_reason(item)
     if reason:
-        checks[item] = {"state": "failed", "reason": reason}
+        remember_check(item, "failed", reason)
         return {"ok": False, "reason": reason}
     try:
-        await asyncio.wait_for(asyncio.to_thread(run_prepare, item), 60)
+        await asyncio.wait_for(asyncio.to_thread(run_prepare, item), PREPARE_TIMEOUT)
     except Exception:
         reason = "元件檢查失敗，" + RERUN
-        checks[item] = {"state": "failed", "reason": reason}
+        remember_check(item, "failed", reason)
         return {"ok": False, "reason": reason}
     if quarantined(item):
         reason = "元件被系統標記，" + RERUN
-        checks[item] = {"state": "failed", "reason": reason}
+        remember_check(item, "failed", reason)
         return {"ok": False, "reason": reason}
-    checks[item] = {"state": "ready"}
+    remember_check(item, "ready")
     return {"ok": True}
 
 
@@ -1458,14 +1547,18 @@ async def ensure_prepared(item: str):
     reason = unavailable_reason(item)
     if reason:
         raise RuntimeError(reason)
-    current = checks.get(item) or {}
+    pending = prepare_tasks.get(item)
+    if pending is not None:
+        result = await pending
+        if result.get("ok"):
+            return
+        raise RuntimeError(result.get("reason") or ("元件檢查失敗，" + RERUN))
+    current = stored_check(item) or {}
     if current.get("state") == "ready":
         return
     if current.get("state") == "failed":
         raise RuntimeError(current.get("reason") or ("元件檢查失敗，" + RERUN))
-    result = await prepare_item(item)
-    if not result.get("ok"):
-        raise RuntimeError(result.get("reason") or ("元件檢查失敗，" + RERUN))
+    raise RuntimeError(UNCHECKED)
 
 
 def unpack_item(item: str):
@@ -1475,7 +1568,35 @@ def unpack_item(item: str):
             tar.extractall(MODELS)
 LOCALPY
 
+.venv/bin/python - <<'PY'
+import asyncio
+import sys
 
+import local_models as models
+
+
+async def prepare_installed():
+    info = models._platform()
+    if info.get("system") != "Darwin" or info.get("machine") != "arm64":
+        return
+    items = []
+    if info.get("macos", (0, 0)) >= (13, 3) and models.llama_binary().is_file():
+        items.append("hy-mt3")
+    if info.get("whisper"):
+        items.extend(("whisper-small", "whisper-turbo"))
+    for item in items:
+        result = await models.prepare_item(item)
+        if result.get("ok"):
+            print(item + " 元件可用")
+        else:
+            print(result.get("reason") or (item + " 元件檢查失敗"), file=sys.stderr)
+
+
+try:
+    asyncio.run(prepare_installed())
+except Exception as error:
+    print("元件檢查失敗：" + str(error) + "。請開啟設定頁的本機模型，或重跑安裝指令。", file=sys.stderr)
+PY
 
 .venv/bin/python -I - "$1" <<'PY'
 import json

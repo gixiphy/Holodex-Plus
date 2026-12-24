@@ -12,7 +12,7 @@ Holodex 多視窗可在各播放器獨立開關。在縮圖右上角按翻譯鍵
 
 語音只送往本機 LiveCaption，擴充功能要求後端停用逐字稿儲存和雲端翻譯。翻譯預設使用 Chrome 內建語言包。
 
-選項中的「本機辨識引擎」可改選 Whisper small（約 190 MB，MIT）或 Whisper large-v3-turbo（約 574 MB，MIT）。Apple Silicon 優先使用 Metal，無法使用時退回 CPU 並在設定頁標示。Intel Mac 會標示 Whisper 不可用，SenseVoice 仍可使用。「翻譯模型」可改選 Hy-MT3 1.8B（約 1.35 GB，Apache-2.0）。llama.cpp b13680（約 18 MB，MIT）由終端機安裝程式放好，選擇引擎時只檢查，不由瀏覽器啟動的後端下載執行檔。檔案若帶隔離標記，不會啟動，並提示重跑安裝指令。CC 與語音原文都走同一套翻譯選擇；選了本機模型卻無法使用時，只顯示原文與原因，不會改回瀏覽器翻譯。多人聲辨識翻譯使用 sherpa-onnx 的 pyannote segmentation 3.0（MIT）與 3D-Speaker CAM++（Apache-2.0），只分析該格自己的音軌。畫面上以 ① 這類短編號標示推測的說話者，編號不是身分確認。未選擇新引擎、也未切到多人聲時，行為與先前相同。已安裝 LiveCaption 的使用者需重跑安裝指令，並重新整理播放頁和設定頁。模型檔不會在安裝時下載，請在設定頁展開「本機模型」後再下載。
+選項中的「本機辨識引擎」可改選 Whisper small（約 190 MB，MIT）或 Whisper large-v3-turbo（約 574 MB，MIT）。Apple Silicon 優先使用 Metal，無法使用時退回 CPU 並在設定頁標示。Intel Mac 會標示 Whisper 不可用，SenseVoice 仍可使用。「翻譯模型」可改選 Hy-MT3 1.8B（約 1.35 GB，Apache-2.0）。llama.cpp b13680（約 18 MB，MIT）由終端機安裝程式放好，安裝時在終端機試跑一次並記下結果。選擇引擎時再檢查一次，不由瀏覽器啟動的後端下載執行檔。翻譯或辨識進行中只讀這份結果，不會第一次載入尚未檢查的元件。檔案若帶隔離標記，不會啟動，並提示重跑安裝指令。CC 與語音原文都走同一套翻譯選擇；選了本機模型卻無法使用時，只顯示原文與原因，不會改回瀏覽器翻譯。多人聲辨識翻譯使用 sherpa-onnx 的 pyannote segmentation 3.0（MIT）與 3D-Speaker CAM++（Apache-2.0），只分析該格自己的音軌。畫面上以 ① 這類短編號標示推測的說話者，編號不是身分確認。未選擇新引擎、也未切到多人聲時，行為與先前相同。已安裝 LiveCaption 的使用者需重跑安裝指令，並重新整理播放頁和設定頁。模型檔不會在安裝時下載，請在設定頁展開「本機模型」後再下載。
 
 ### 首次設定 LiveCaption
 

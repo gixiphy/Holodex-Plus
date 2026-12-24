@@ -127,7 +127,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     control.setMode("off");
     display("", error);
     if (setup) {
-      const models = /多人聲/.test(error);
+      const models = /多人聲|重跑|設定頁/.test(error);
       overlay?.setNote(error, {
         label: models ? "開啟設定" : "設定 LiveCaption",
         click: (event) => {
