@@ -42,6 +42,26 @@ function touch() {
   idle = setTimeout(release, 120000);
 }
 
+function reply(port: Page, message: unknown) {
+  if (!pages.has(port)) return;
+  try {
+    port.postMessage(message);
+  } catch {
+    // A page that already left must not close the shared translation socket.
+  }
+}
+
+function failPending(error: string) {
+  for (const [id, route] of [...routes]) {
+    routes.delete(id);
+    route.pending.delete(id);
+    pages.get(route.port)?.delete(id);
+    localToGlobal.get(route.port)?.delete(route.localId);
+    reply(route.port, { id: route.localId, error });
+  }
+  loading = false;
+}
+
 function dropBackend() {
   socket = undefined;
   opening = undefined;
@@ -76,7 +96,10 @@ async function connect(): Promise<WebSocket> {
         ws.onclose = () => reject(new Error("local-unavailable"));
       });
       ws.onclose = () => {
-        if (socket === ws) dropBackend();
+        if (socket === ws) {
+          failPending("local-unavailable");
+          dropBackend();
+        }
       };
       ws.onmessage = ({ data }) => {
         try {
@@ -98,7 +121,7 @@ async function connect(): Promise<WebSocket> {
             route.pending.delete(id);
             localToGlobal.get(route.port)?.delete(route.localId);
             pages.get(route.port)?.delete(id);
-            route.port.postMessage(message.error
+            reply(route.port, message.error
               ? { id: route.localId, error: String(message.error) }
               : { id: route.localId, text: String(message.text ?? "") });
           }
@@ -157,21 +180,22 @@ runtime.onConnect.addListener((port) => {
     if (!message || typeof message !== "object") return;
     if (message.prepare) {
       void connect().then((ws) => {
+        if (!pages.has(port)) return;
         const onReady = ({ data }: MessageEvent) => {
           try {
             const payload = JSON.parse(String(data));
             if (payload.event === "ready") {
               ws.removeEventListener("message", onReady);
-              port.postMessage({ prepared: true });
+              reply(port, { prepared: true });
             } else if (payload.event === "error") {
               ws.removeEventListener("message", onReady);
-              port.postMessage({ prepared: false, error: String(payload.error || "local-unavailable") });
+              reply(port, { prepared: false, error: String(payload.error || "local-unavailable") });
             }
           } catch { /* ignore */ }
         };
         ws.addEventListener("message", onReady);
         ws.send(JSON.stringify({ prepare: true }));
-      }).catch((error: Error) => port.postMessage({ prepared: false, error: error.message || "local-unavailable" }));
+      }).catch((error: Error) => reply(port, { prepared: false, error: error.message || "local-unavailable" }));
       return;
     }
     if (message.cancel) {
@@ -183,6 +207,7 @@ runtime.onConnect.addListener((port) => {
     void (async () => {
       try {
         const ws = await connect();
+        if (!pages.has(port)) return;
         const globalId = `g${++nextId}`;
         localToGlobal.get(port)?.set(localId, globalId);
         routes.set(globalId, { port, localId, pending });
@@ -191,7 +216,7 @@ runtime.onConnect.addListener((port) => {
           id: globalId, text: message.text, source: message.source, target: message.target,
         }));
       } catch (error) {
-        port.postMessage({ id: localId, error: (error as Error).message || "local-failed" });
+        reply(port, { id: localId, error: (error as Error).message || "local-failed" });
       }
     })();
   });
@@ -219,23 +244,28 @@ async function serveModels(port: Page) {
     return;
   }
   const session = acquireBackend();
+  let ws: WebSocket | undefined;
+  let left = false;
+  // The page can leave during startup, so listen before waiting.
+  port.onDisconnect.addListener(() => {
+    left = true;
+    ws?.close();
+    session.release();
+  });
   const number = await session.ready;
+  if (left) return;
   if (!number) {
     session.release();
     port.postMessage({ event: "models", items: [], reason: "請重跑 LiveCaption 安裝指令。" });
     return;
   }
-  const ws = new WebSocket(`ws://127.0.0.1:${number}/holodex/models`);
-  const close = () => {
-    ws.close();
-    session.release();
-  };
-  port.onDisconnect.addListener(close);
-  ws.onmessage = ({ data }) => {
+  const socket = new WebSocket(`ws://127.0.0.1:${number}/holodex/models`);
+  ws = socket;
+  socket.onmessage = ({ data }) => {
     try { port.postMessage(JSON.parse(String(data))); } catch { /* ignore malformed status */ }
   };
-  ws.onclose = () => session.release();
+  socket.onclose = () => session.release();
   port.onMessage.addListener((message) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   });
 }

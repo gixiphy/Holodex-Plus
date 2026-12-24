@@ -1,9 +1,15 @@
 import asyncio
 import hashlib
+import http.server
 import importlib.util
 import json
+import os
+import socket
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -256,6 +262,197 @@ class LocalModelsTest(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_cancel_disconnects_llama_so_the_next_sentence_does_not_wait(self):
+        """One real Unix socket server that computes one sentence at a time, like llama-server -np 1."""
+        path = str(self.dir / "llama.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(path)
+        server.listen()
+        computing = threading.Event()
+        hung_up = []
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn:
+                    request = b""
+                    while b"\r\n\r\n" not in request:
+                        request += conn.recv(65536)
+                    head, _, body = request.partition(b"\r\n\r\n")
+                    length = int(head.lower().split(b"content-length: ")[1].split(b"\r\n")[0])
+                    while len(body) < length:
+                        body += conn.recv(65536)
+                    if b"slow" in body:
+                        computing.set()
+                        conn.settimeout(3)
+                        try:
+                            hung_up.append(conn.recv(1) == b"")
+                        except socket.timeout:
+                            hung_up.append(False)
+                        continue
+                    reply = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(reply) + reply)
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(server.close)
+        self.models.llama["sock"] = path
+
+        async def run():
+            slow = asyncio.create_task(self.models.call_llama("slow", "en", "1"))
+            self.models.translate_jobs["1"] = slow
+            await asyncio.to_thread(computing.wait, 2)
+            started = time.monotonic()
+            self.models.cancel_job("1")
+            self.assertEqual(await self.models.call_llama("next", "en", "2"), "ok")
+            self.assertLess(time.monotonic() - started, 1)
+            with self.assertRaises(asyncio.CancelledError):
+                await slow
+
+        asyncio.run(run())
+        self.assertEqual(hung_up, [True])
+        self.assertEqual(self.models.http_calls, {})
+
+    def serve_download(self, cut=0, trickle=False):
+        """Real HTTP server with Range support. cut: bytes sent before the first request is dropped."""
+        data = os.urandom(200_000)
+        ranges = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                wanted = self.headers.get("Range")
+                ranges.append(wanted)
+                start = int(wanted[6:].rstrip("-")) if wanted else 0
+                self.send_response(206 if wanted else 200)
+                self.send_header("Content-Length", str(len(data) - start))
+                if wanted:
+                    self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+                self.end_headers()
+                if trickle and len(ranges) == 1:
+                    try:
+                        for at in range(0, len(data), 1000):
+                            self.wfile.write(data[at:at + 1000])
+                            time.sleep(0.05)
+                    except OSError:
+                        pass
+                    return
+                self.wfile.write(data[start:cut] if cut and len(ranges) == 1 else data[start:])
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/model.bin"
+        self.addCleanup(subprocess.run, ["pkill", "-f", url])
+        meta = {"name": "model.bin", "url": url, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        self.models.hooks["platform"] = {
+            "system": "Darwin", "machine": "arm64", "macos": (14, 0), "whisper": True,
+        }
+        self.models.CATALOG["whisper-small"]["files"] = [meta]
+        return data, ranges, url
+
+    def test_cut_download_keeps_the_part_and_resumes(self):
+        data, ranges, _url = self.serve_download(cut=120_000)
+        part = self.models.MODELS / "model.bin.part"
+        asyncio.run(self.models.download_item("whisper-small"))
+        self.assertEqual(self.models.downloads["whisper-small"]["state"], "error")
+        self.assertIn("下載中斷", self.models.downloads["whisper-small"]["reason"])
+        self.assertEqual(part.read_bytes(), data[:120_000])
+        asyncio.run(self.models.download_item("whisper-small"))
+        self.assertEqual(ranges, [None, "bytes=120000-"])
+        self.assertEqual((self.models.MODELS / "model.bin").read_bytes(), data)
+        self.assertFalse(part.exists())
+        self.assertNotIn("whisper-small", self.models.downloads)
+
+    def test_last_settings_page_stops_the_download_and_curl(self):
+        data, ranges, url = self.serve_download(trickle=True)
+        part = self.models.MODELS / "model.bin.part"
+
+        def children():
+            return subprocess.run(["pgrep", "-f", url], capture_output=True, text=True).stdout.split()
+
+        async def page():
+            incoming = asyncio.Queue()
+
+            async def send(_message):
+                pass
+
+            await incoming.put({"type": "websocket.connect"})
+            scope = {"type": "websocket", "path": "/holodex/models", "query_string": b""}
+            return incoming, asyncio.create_task(self.models.handle(scope, incoming.get, send))
+
+        async def until(check):
+            for _ in range(160):
+                if check():
+                    return
+                await asyncio.sleep(0.05)
+            self.fail("timed out")
+
+        async def run():
+            first, first_done = await page()
+            second, second_done = await page()
+            await first.put({"type": "websocket.receive", "text": json.dumps({"download": "whisper-small"})})
+            await until(lambda: part.exists() and part.stat().st_size > 0)
+            self.assertEqual(len(children()), 2)
+            await first.put({"type": "websocket.disconnect"})
+            await first_done
+            await asyncio.sleep(0.3)
+            self.assertEqual(len(children()), 2)
+            await second.put({"type": "websocket.disconnect"})
+            await second_done
+            await until(lambda: not children())
+            await until(lambda: "whisper-small" not in self.models.downloads)
+            kept = part.stat().st_size
+            self.assertGreater(kept, 0)
+            await asyncio.sleep(0.3)
+            self.assertEqual(part.stat().st_size, kept)
+            await self.models.download_item("whisper-small")
+            self.assertEqual(ranges, [None, f"bytes={kept}-"])
+            self.assertEqual((self.models.MODELS / "model.bin").read_bytes(), data)
+
+        asyncio.run(run())
+
+    def test_silence_is_never_a_chunk_of_its_own(self):
+        def split(segments, duration):
+            return [(c["start"], c["end"], c["speaker"], c["overlap"])
+                    for c in self.models.split_speakers(segments, duration)]
+
+        self.assertEqual(split([(0.1, 3, 0)], 3.0), [(0.0, 3.0, "0", None)])
+        self.assertEqual(split([(0.5, 1.5, 0), (1.5, 3, 1)], 3.0),
+                         [(0.0, 1.5, "0", None), (1.5, 3.0, "1", None)])
+        self.assertEqual(split([(0, 1, 0), (0, 1, 1), (1.3, 3, 0)], 3.0),
+                         [(0.0, 1.3, None, ["0", "1"]), (1.3, 3.0, "0", None)])
+
+    def test_leading_silence_adds_no_subtitle_line(self):
+        async def run():
+            async def diarize(_audio):
+                return [(0.1, 3.0, 0)]
+
+            async def embed(_audio):
+                return [1.0, 0.0]
+
+            decoded = []
+
+            async def recognize(_model, samples):
+                decoded.append(len(samples))
+                return "あ" if len(samples) < 16000 else "hello", ""
+
+            self.models.hooks["diarize"] = diarize
+            self.models.hooks["embed"] = embed
+            with mock.patch.object(self.models, "recognize", recognize):
+                payload = await self.models.decode_segment(
+                    "sensevoice", [0.1] * 48000, True, self.models.SpeakerGallery())
+            self.assertEqual(decoded, [48000])
+            self.assertEqual(payload["text_raw"], "hello")
+
+        asyncio.run(run())
+
     def test_cancel_closes_the_llama_request(self):
         closed = []
 
@@ -397,6 +594,50 @@ class LocalModelsTest(unittest.TestCase):
         self.assertNotIn('"/completion"', source)
         self.assertIn("sys.executable", source)
         self.assertNotIn('"python3"', source)
+
+    def install_model(self, factory):
+        import types
+
+        package = types.ModuleType("pywhispercpp")
+        module = types.ModuleType("pywhispercpp.model")
+        module.Model = factory
+        sys.modules["pywhispercpp"] = package
+        sys.modules["pywhispercpp.model"] = module
+        self.addCleanup(sys.modules.pop, "pywhispercpp", None)
+        self.addCleanup(sys.modules.pop, "pywhispercpp.model", None)
+        self.models.hooks["platform"] = {
+            "system": "Darwin", "machine": "arm64", "macos": (14, 0), "whisper": True,
+        }
+
+    def test_forced_cpu_is_labeled_cpu(self):
+        seen = []
+
+        class Model:
+            def __init__(self, _path, **kwargs):
+                seen.append(kwargs.get("context_params"))
+
+        self.install_model(Model)
+        with mock.patch.dict(os.environ, {"HOLODEX_WHISPER_CPU": "1"}):
+            self.models.load_whisper("whisper-small")
+            self.assertEqual(self.models.whisper_device_label(), "CPU（較慢）")
+        self.assertEqual(seen, [{"use_gpu": False}])
+
+    def test_unconfirmed_acceleration_is_not_labeled_metal(self):
+        class Model:
+            def __init__(self, _path, **kwargs):
+                log = kwargs.get("redirect_whispercpp_logs_to")
+                if isinstance(log, str):
+                    Path(log).write_text("whisper_backend_init_gpu: failed to initialize GPU backend\n")
+
+        self.install_model(Model)
+        environ = dict(os.environ)
+        environ.pop("HOLODEX_WHISPER_CPU", None)
+        with mock.patch.dict(os.environ, environ, clear=True):
+            self.assertEqual(self.models.whisper_device_label(), "未確認")
+            self.assertNotEqual(self.models.whisper_device_label(), "Metal")
+            self.models.load_whisper("whisper-small")
+            self.assertEqual(self.models.whisper_device_label(), "未確認")
+            self.assertNotEqual(self.models.whisper_device_label(), "Metal")
 
 
 if __name__ == "__main__":

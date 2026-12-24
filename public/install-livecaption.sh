@@ -100,6 +100,7 @@ import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -307,6 +308,8 @@ def embedding_model() -> Path:
 
 downloads: dict[str, dict] = {}
 download_lock = asyncio.Lock()
+download_tasks: set[asyncio.Task] = set()
+model_pages: set[Ws] = set()
 
 
 def model_status():
@@ -340,11 +343,14 @@ def whisper_device_label():
     if os.environ.get("HOLODEX_WHISPER_CPU") == "1":
         return "CPU（較慢）"
     if _platform()["machine"] == "arm64" and _platform()["whisper"]:
-        return whisper_runtime.get("device", "Metal")
+        device = whisper_runtime.get("device")
+        if device in ("Metal", "CPU（較慢）", "未確認"):
+            return device
+        return "未確認"
     return None
 
 
-whisper_runtime = {"device": "Metal"}
+whisper_runtime = {"device": None}
 whisper_models: dict[str, dict] = {}
 whisper_decode_lock = asyncio.Lock()
 speaker_runtime = {"diarizer": None, "extractor": None, "users": 0}
@@ -391,7 +397,12 @@ def split_speakers(segments, duration: float):
         if len(active) >= 2 and end - start >= 0.5:
             chunks.append({"start": start, "end": end, "overlap": list(active), "speaker": None})
             continue
-        speaker = active[0] if active else (chunks[-1]["speaker"] if chunks else None)
+        if not active:
+            # Silence is never decoded alone. SenseVoice invents text for it.
+            if chunks:
+                chunks[-1]["end"] = end
+            continue
+        speaker = active[0]
         if chunks and not chunks[-1]["overlap"] and chunks[-1]["speaker"] == speaker:
             chunks[-1]["end"] = end
         else:
@@ -746,22 +757,47 @@ def release_whisper(name: str):
         whisper_models.pop(name, None)
 
 
+def metal_in_use(log_text: str) -> bool:
+    lowered = log_text.lower()
+    return (
+        "ggml_metal_init: found device" in lowered
+        or "ggml_metal_init: picking default device" in lowered
+        or "using metal backend" in lowered
+    )
+
+
 def load_whisper(name: str):
     from pywhispercpp.model import Model
 
     path = str(MODELS / WHISPER_FILES[name])
     force_cpu = os.environ.get("HOLODEX_WHISPER_CPU") == "1"
+    log_file = None
     try:
+        log_target = None
+        if not force_cpu:
+            handle = tempfile.NamedTemporaryFile("w+", delete=False)
+            log_file = handle.name
+            handle.close()
+            log_target = log_file
         model = Model(
             path,
             n_threads=4,
-            redirect_whispercpp_logs_to=None,
+            redirect_whispercpp_logs_to=log_target,
             print_progress=False,
             print_realtime=False,
             print_timestamps=False,
             context_params={"use_gpu": not force_cpu},
         )
-        whisper_runtime["device"] = "CPU（較慢）" if force_cpu else "Metal"
+        if force_cpu:
+            whisper_runtime["device"] = "CPU（較慢）"
+        else:
+            text = ""
+            if log_file:
+                try:
+                    text = Path(log_file).read_text(errors="replace")
+                except OSError:
+                    text = ""
+            whisper_runtime["device"] = "Metal" if metal_in_use(text) else "未確認"
         return model
     except Exception:
         model = Model(
@@ -773,6 +809,9 @@ def load_whisper(name: str):
         )
         whisper_runtime["device"] = "CPU（較慢）"
         return model
+    finally:
+        if log_file:
+            Path(log_file).unlink(missing_ok=True)
 
 
 async def acquire_speakers():
@@ -922,16 +961,15 @@ async def translate_socket(scope, receive, send):
 def cancel_job(req_id: str):
     conn = http_calls.pop(req_id, None)
     if conn is not None:
-        sock = getattr(conn, "sock", None)
+        # close() alone leaves the reader thread holding the connection open.
+        try:
+            conn.sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError):
+            pass
         try:
             conn.close()
         except Exception:
             pass
-        if sock is not None:
-            try:
-                sock.close()
-            except Exception:
-                pass
     task = translate_jobs.pop(req_id, None)
     if task and not task.done():
         task.cancel()
@@ -1048,11 +1086,13 @@ async def call_llama(text: str, target: str, req_id: str = "") -> str:
         "stream": False,
     }).encode()
 
+    conn = http.client.HTTPConnection("localhost")
+    conn.auto_open = 0  # A cancelled request must not reconnect over TCP.
+    conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if req_id:
+        http_calls[req_id] = conn
+
     def request():
-        conn = http.client.HTTPConnection("localhost")
-        conn.sock = __import__("socket").socket(__import__("socket").AF_UNIX, __import__("socket").SOCK_STREAM)
-        if req_id:
-            http_calls[req_id] = conn
         try:
             conn.sock.connect(sock)
             conn.request("POST", "/v1/chat/completions", body=body, headers={"Content-Type": "application/json"})
@@ -1100,6 +1140,7 @@ async def models_socket(scope, receive, send):
     await ws.accept()
     await ws.json(model_status())
     watcher = asyncio.create_task(push_status(ws))
+    model_pages.add(ws)
     try:
         while True:
             message = await ws.next()
@@ -1114,8 +1155,14 @@ async def models_socket(scope, receive, send):
                 continue
             item = payload.get("download")
             if item in CATALOG:
-                asyncio.create_task(download_item(item))
+                task = asyncio.create_task(download_item(item))
+                download_tasks.add(task)
+                task.add_done_callback(download_tasks.discard)
     finally:
+        model_pages.discard(ws)
+        if not model_pages:
+            for task in list(download_tasks):
+                task.cancel()
         watcher.cancel()
         try:
             await watcher
@@ -1150,8 +1197,14 @@ async def download_item(item: str):
             await fetch_file(item, meta, index, len(files))
         unpack_item(item)
         downloads.pop(item, None)
+    except asyncio.CancelledError:
+        downloads.pop(item, None)
+        raise
     except Exception as error:
-        reason = "檔案核對失敗" if str(error) == "sha" else "下載失敗，請檢查網路後重試"
+        reason = {
+            "sha": "檔案核對失敗",
+            "partial": "下載中斷，重試會從中斷處繼續",
+        }.get(str(error), "下載失敗，請檢查網路後重試")
         downloads[item] = {"state": "error", "reason": reason}
 
 
@@ -1164,34 +1217,42 @@ async def fetch_file(item: str, meta: dict, index: int, total: int):
     if dest.is_file() and sha256_file(dest) == meta["sha256"]:
         downloads[item] = {"state": "downloading", "percent": int((index + 1) * 100 / total)}
         return
-    proc = subprocess.Popen(
-        [sys.executable, "-c", CHILD_GUARD, "curl", "-L", "--fail", "--retry", "2", "-C", "-",
-         "-o", str(partial), meta["url"]],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        while proc.poll() is None:
-            size = partial.stat().st_size if partial.exists() else 0
-            frac = min(0.99, size / max(1, meta["bytes"]))
-            downloads[item] = {"state": "downloading", "percent": int(((index + frac) * 100) / total)}
-            await asyncio.sleep(0.4)
-        if proc.returncode != 0 or not partial.is_file():
-            raise RuntimeError("download")
-        if sha256_file(partial) != meta["sha256"]:
-            partial.unlink(missing_ok=True)
-            dest.unlink(missing_ok=True)
-            raise RuntimeError("sha")
-        partial.replace(dest)
-    finally:
-        if proc.stdin:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-        if proc.poll() is None:
-            proc.kill()
+    def size():
+        return partial.stat().st_size if partial.is_file() else 0
+
+    if size() < meta["bytes"]:
+        # No --retry: with -C - curl then reports a cut transfer as success.
+        proc = subprocess.Popen(
+            [sys.executable, "-c", CHILD_GUARD, "curl", "-L", "--fail", "-C", "-",
+             "-o", str(partial), meta["url"]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            while proc.poll() is None:
+                frac = min(0.99, size() / max(1, meta["bytes"]))
+                downloads[item] = {"state": "downloading", "percent": int(((index + frac) * 100) / total)}
+                await asyncio.sleep(0.4)
+        finally:
+            if proc.stdin:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            if proc.poll() is None:
+                # The guard needs up to 5 s to stop curl. Killing it first would orphan curl.
+                try:
+                    await asyncio.to_thread(proc.wait, 6)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+    if size() < meta["bytes"]:
+        raise RuntimeError("partial" if size() else "download")
+    if sha256_file(partial) != meta["sha256"]:
+        partial.unlink(missing_ok=True)
+        dest.unlink(missing_ok=True)
+        raise RuntimeError("sha")
+    partial.replace(dest)
 
 
 def unpack_item(item: str):

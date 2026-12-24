@@ -390,3 +390,7 @@ $RECYCLE.BIN/
 
 #generated manifest
 public/manifest.json
+
+# Python bytecode from livecaption tests
+__pycache__/
+tests/livecaption/__pycache__/

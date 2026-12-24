@@ -36,7 +36,7 @@ function port(url: string) {
 
 const connect = runtime.onConnect.addListener.mock.calls.find((call) => true)?.[0];
 
-function setup() {
+function setup(options: { holdOpen?: boolean } = {}) {
   const host = {
     onMessage: { addListener: vi.fn() },
     onDisconnect: { addListener: vi.fn() },
@@ -47,7 +47,9 @@ function setup() {
   const sockets: {
     url: string;
     sent: string[];
+    close: ReturnType<typeof vi.fn>;
     onopen(): void;
+    onclose(): void;
     onmessage(event: { data: string }): void;
     send(data: string): void;
     addEventListener(type: string, listener: (event: { data: string }) => void): void;
@@ -74,7 +76,10 @@ function setup() {
     removeEventListener = (_type: string, listener: (event: { data: string }) => void) => {
       this.listeners = this.listeners.filter((item) => item !== listener);
     };
-    constructor(public url: string) { sockets.push(this); queueMicrotask(() => this.onopen()); }
+    constructor(public url: string) {
+      sockets.push(this);
+      if (!options.holdOpen) queueMicrotask(() => this.onopen());
+    }
   });
   const fetchSpy = vi.fn();
   vi.stubGlobal("fetch", fetchSpy);
@@ -364,6 +369,43 @@ it("shows the backend reason when Hy-MT3 is not downloaded", async () => {
   receive("ja はい");
   await vi.waitFor(() => expect(document.body.textContent).toContain("請先在設定頁下載離線翻譯模型"));
   expect(document.body.textContent).not.toContain("Chrome 翻譯失敗");
+});
+
+it("keeps the other page's translation when one page leaves while connecting", async () => {
+  const { host, sockets } = setup({ holdOpen: true });
+  const gone = port("https://www.youtube.com/watch?v=gone");
+  const stays = port("https://www.youtube.com/watch?v=stays");
+  gone.postMessage = vi.fn(() => {
+    throw new Error("Attempting to use a disconnected port object");
+  });
+  connect(gone);
+  connect(stays);
+  gone.onMessage.addListener.mock.calls[0][0]({ id: "1", text: "AAA", source: "ja", target: "zh-Hant" });
+  stays.onMessage.addListener.mock.calls[0][0]({ id: "1", text: "BBB", source: "ja", target: "zh-Hant" });
+  gone.onDisconnect.addListener.mock.calls[0][0]();
+  await readyHost(host);
+  await vi.waitFor(() => expect(sockets[0]?.url).toBe("ws://127.0.0.1:18888/holodex/translate"));
+  sockets[0].onopen();
+  await vi.waitFor(() => expect(sockets[0].sent.some((item) => item.includes("BBB"))).toBe(true));
+  expect(sockets[0].sent.some((item) => item.includes("AAA"))).toBe(false);
+  const sent = sockets[0].sent.map((item) => JSON.parse(item) as { id: string; text: string });
+  const bbb = sent.find((item) => item.text === "BBB")!;
+  sockets[0].onmessage({ data: JSON.stringify({ id: bbb.id, text: "譯BBB" }) });
+  await vi.waitFor(() => expect(stays.postMessage).toHaveBeenCalledWith({ id: "1", text: "譯BBB" }));
+  expect(sockets[0].close).not.toHaveBeenCalled();
+});
+
+it("reports unfinished sentences as soon as the translation socket closes", async () => {
+  const { host, sockets } = setup();
+  const page = port("https://www.youtube.com/watch?v=x");
+  connect(page);
+  page.onMessage.addListener.mock.calls[0][0]({ id: "1", text: "slow", source: "ja", target: "zh-Hant" });
+  await readyHost(host);
+  await vi.waitFor(() => expect(sockets[0]?.sent.some((item) => item.includes("slow"))).toBe(true));
+  const started = Date.now();
+  sockets[0].onclose();
+  await vi.waitFor(() => expect(page.postMessage).toHaveBeenCalledWith({ id: "1", error: "local-unavailable" }));
+  expect(Date.now() - started).toBeLessThan(10000);
 });
 
 it("does not open a local translation port when the browser translator is selected", async () => {
