@@ -126,8 +126,12 @@ it("sends CC and voice lines to the same local translator and never calls fetch"
   await vi.waitFor(() => expect(sockets[0].sent.some((item) => item.includes("voice line"))).toBe(true));
   expect(sockets.every((socket) => socket.url.startsWith("ws://127.0.0.1:"))).toBe(true);
   expect(fetchSpy).not.toHaveBeenCalled();
-  sockets[0].onmessage({ data: JSON.stringify({ id: "1", text: "字幕" }) });
-  sockets[0].onmessage({ data: JSON.stringify({ id: "2", text: "語音" }) });
+  const sent = sockets[0].sent.map((item) => JSON.parse(item) as { id?: string; text?: string });
+  const cc = sent.find((item) => item.text === "cc line")!;
+  const voice = sent.find((item) => item.text === "voice line")!;
+  expect(cc.id).not.toBe(voice.id);
+  sockets[0].onmessage({ data: JSON.stringify({ id: cc.id, text: "字幕" }) });
+  sockets[0].onmessage({ data: JSON.stringify({ id: voice.id, text: "語音" }) });
   await vi.waitFor(() => expect(page.postMessage).toHaveBeenCalledWith({ id: "2", text: "語音" }));
   page.onDisconnect.addListener.mock.calls[0][0]();
 });
@@ -143,8 +147,9 @@ it("cancels a sentence timeout but does not cancel a model load timeout", async 
   expect(sockets[0].sent.some((item) => item.includes("cancel"))).toBe(false);
   receive({ id: "9", text: "slow", source: "ja", target: "zh-Hant" });
   await vi.waitFor(() => expect(sockets[0].sent.some((item) => item.includes("slow"))).toBe(true));
+  const slow = sockets[0].sent.map((item) => JSON.parse(item) as { id?: string }).find((item) => item.id)!;
   receive({ cancel: "9" });
-  expect(sockets[0].sent).toContain(JSON.stringify({ cancel: "9" }));
+  expect(sockets[0].sent).toContain(JSON.stringify({ cancel: slow.id }));
   page.onDisconnect.addListener.mock.calls[0][0]();
 });
 
@@ -298,6 +303,67 @@ it("cancels a local sentence after the 10 second timeout", async () => {
   await vi.waitFor(() => expect(local.sent.some((item) => (item as { id?: string }).id)).toBe(true));
   await vi.advanceTimersByTimeAsync(10000);
   expect(local.sent.some((item) => (item as { cancel?: string }).cancel)).toBe(true);
+});
+
+it("keeps two tabs on their own translations when both use id 1", async () => {
+  const { host, sockets } = setup();
+  const first = port("https://www.youtube.com/watch?v=a");
+  const second = port("https://www.youtube.com/watch?v=b");
+  connect(first);
+  connect(second);
+  first.onMessage.addListener.mock.calls[0][0]({ id: "1", text: "AAA", source: "ja", target: "zh-Hant" });
+  second.onMessage.addListener.mock.calls[0][0]({ id: "1", text: "BBB", source: "ja", target: "zh-Hant" });
+  await readyHost(host);
+  await vi.waitFor(() => expect(sockets[0]?.sent).toHaveLength(2));
+  const sent = sockets[0].sent.map((item) => JSON.parse(item) as { id: string; text: string });
+  const aaa = sent.find((item) => item.text === "AAA")!;
+  const bbb = sent.find((item) => item.text === "BBB")!;
+  expect(aaa.id).not.toBe(bbb.id);
+  sockets[0].onmessage({ data: JSON.stringify({ id: aaa.id, text: "譯AAA" }) });
+  await vi.waitFor(() => expect(first.postMessage).toHaveBeenCalledWith({ id: "1", text: "譯AAA" }));
+  expect(second.postMessage).not.toHaveBeenCalledWith({ id: "1", text: "譯AAA" });
+  sockets[0].onmessage({ data: JSON.stringify({ id: bbb.id, text: "譯BBB" }) });
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenCalledWith({ id: "1", text: "譯BBB" }));
+});
+
+it("starts a new backend after the native host disconnects", async () => {
+  const { host, connectNative } = setup();
+  const page = port("https://www.youtube.com/watch?v=x");
+  connect(page);
+  const receive = page.onMessage.addListener.mock.calls[0][0];
+  receive({ id: "1", text: "x", source: "ja", target: "zh-Hant" });
+  await vi.waitFor(() => expect(host.onDisconnect.addListener).toHaveBeenCalled());
+  host.onDisconnect.addListener.mock.calls[0][0]();
+  await vi.waitFor(() => expect(page.postMessage).toHaveBeenCalledWith({ id: "1", error: "local-unavailable" }));
+  receive({ id: "2", text: "y", source: "ja", target: "zh-Hant" });
+  await vi.waitFor(() => expect(connectNative).toHaveBeenCalledTimes(2));
+});
+
+it("releases the translation backend after idle even if the page stays open", async () => {
+  const { host, sockets } = setup();
+  const page = port("https://www.youtube.com/watch?v=x");
+  connect(page);
+  page.onMessage.addListener.mock.calls[0][0]({ prepare: true });
+  await readyHost(host);
+  await vi.waitFor(() => expect(sockets[0]?.sent).toContain(JSON.stringify({ prepare: true })));
+  vi.useFakeTimers();
+  sockets[0].onmessage({ data: JSON.stringify({ event: "ready" }) });
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(host.disconnect).toHaveBeenCalled();
+});
+
+it("shows the backend reason when Hy-MT3 is not downloaded", async () => {
+  const local = pagePort({ prepare: "fail" });
+  local.postMessage = (message) => {
+    local.sent.push(message);
+    const payload = message as { prepare?: boolean };
+    if (payload.prepare) queueMicrotask(() => local.reply({ prepared: false, error: "請先在設定頁下載離線翻譯模型" }));
+  };
+  mockCaptionModels("hy-mt3", () => local);
+  const receive = await mountVoice();
+  receive("ja はい");
+  await vi.waitFor(() => expect(document.body.textContent).toContain("請先在設定頁下載離線翻譯模型"));
+  expect(document.body.textContent).not.toContain("Chrome 翻譯失敗");
 });
 
 it("does not open a local translation port when the browser translator is selected", async () => {

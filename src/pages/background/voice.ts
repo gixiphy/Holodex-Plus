@@ -26,7 +26,18 @@ runtime.onMessage.addListener((message, sender) => {
   if (message.type === "voice-setup" && isPlayer(sender.url)) {
     void chrome.tabs.create({ url: runtime.getURL("src/pages/options/index.html#livecaption") });
   }
+  if (message.type === "local-models-setup" && (isPlayer(sender.url) || allowedCaption(sender.url))) {
+    void chrome.tabs.create({ url: runtime.getURL("src/pages/options/index.html#local-models") });
+  }
 });
+
+function allowedCaption(url?: string) {
+  try {
+    return !!url && /^https:\/\/((www\.)?holodex\.net)\//.test(url);
+  } catch {
+    return false;
+  }
+}
 
 runtime.onConnect.addListener((port) => {
   const choice = parsePort(port.name);

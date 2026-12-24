@@ -120,18 +120,24 @@ class LocalModelsTest(unittest.TestCase):
     def test_speaker_split_overlap_and_gallery_are_per_connection(self):
         duration = 3.0
         overlapped = self.models.split_speakers([(0, 2, 0), (1.2, 3, 1)], duration)
-        self.assertEqual(len(overlapped), 1)
-        self.assertTrue(overlapped[0]["overlap"])
+        self.assertEqual(len(overlapped), 3)
+        self.assertIsNone(overlapped[0]["overlap"])
+        self.assertEqual(overlapped[1]["overlap"], ["0", "1"])
+        self.assertAlmostEqual(overlapped[1]["start"], 1.2)
+        self.assertAlmostEqual(overlapped[1]["end"], 2.0)
+        self.assertIsNone(overlapped[2]["overlap"])
         split = self.models.split_speakers([(0, 1.2, 0), (1.2, 3, 1)], duration)
         self.assertEqual(len(split), 2)
         first = self.models.SpeakerGallery()
         second = self.models.SpeakerGallery()
         a = [1.0, 0.0]
         b = [0.0, 1.0]
-        self.assertEqual(first.assign(a, 1.5), "")
-        self.assertEqual(first.assign(b, 1.5), "2")
         self.assertEqual(first.assign(a, 1.5), "1")
-        self.assertEqual(second.assign(a, 1.5), "")
+        self.assertFalse(first.labeled)
+        self.assertEqual(first.assign(b, 1.5), "2")
+        self.assertTrue(first.labeled)
+        self.assertEqual(first.assign(a, 1.5), "1")
+        self.assertEqual(second.assign(a, 1.5), "1")
         self.assertEqual(len(second.people), 1)
 
     def test_whisper_models_do_not_replace_each_other(self):
@@ -304,6 +310,93 @@ class LocalModelsTest(unittest.TestCase):
         asyncio.run(self.models.acquire_whisper("whisper-small"))
         self.assertEqual(loads, ["whisper-small", "whisper-small"])
         self.assertEqual(self.models.whisper_models["whisper-small"]["users"], 1)
+
+    def test_child_guard_exits_when_the_child_exits(self):
+        proc = __import__("subprocess").Popen(
+            [sys.executable, "-c", self.models.CHILD_GUARD, sys.executable, "-c", "raise SystemExit(7)"],
+            stdin=__import__("subprocess").PIPE,
+        )
+        try:
+            self.assertEqual(proc.wait(timeout=5), 7)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            if proc.stdin:
+                proc.stdin.close()
+
+    def test_cancelled_whisper_decode_does_not_overlap(self):
+        import threading
+
+        active = []
+        started = threading.Event()
+        release = threading.Event()
+
+        async def decode(_model, _samples):
+            active.append(1)
+            self.assertEqual(len(active), 1)
+            started.set()
+            await asyncio.to_thread(release.wait, 2)
+            active.pop()
+            return "ok", "ja"
+
+        self.models.hooks["decode_whisper"] = decode
+
+        async def run():
+            first = asyncio.create_task(self.models.recognize("whisper-small", [0.0]))
+            await asyncio.to_thread(started.wait, 2)
+            first.cancel()
+            second = asyncio.create_task(self.models.recognize("whisper-small", [0.0]))
+            await asyncio.sleep(0.05)
+            self.assertEqual(active, [1])
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertEqual(await second, ("ok", "ja"))
+
+        asyncio.run(run())
+
+    def test_overlap_uses_each_speakers_exclusive_audio(self):
+        import array
+
+        async def run():
+            self.models.hooks["platform"] = {
+                "system": "Darwin", "machine": "arm64", "macos": (14, 0), "whisper": True,
+            }
+            (self.models.MODELS / "sherpa-onnx-pyannote-segmentation-3-0").mkdir()
+            (self.models.MODELS / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx").write_bytes(b"x")
+            (self.models.MODELS / "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx").write_bytes(b"x")
+
+            async def diarize(_audio):
+                return [(0.0, 1.6, 0), (1.0, 2.6, 1)]
+
+            seen = []
+
+            async def embed(audio):
+                seen.append(float(audio[0]))
+                return [1.0, 0.0] if float(audio[0]) > 0 else [0.0, 1.0]
+
+            async def decode(_model, samples):
+                return ("甲" if float(samples[0]) > 0 else "乙"), "ja"
+
+            self.models.hooks["diarize"] = diarize
+            self.models.hooks["embed"] = embed
+            self.models.hooks["decode_whisper"] = decode
+            gallery = self.models.SpeakerGallery()
+            samples = [0.4] * 16000 + [0.0] * int(0.6 * 16000) + [-0.4] * 16000
+            payload = await self.models.decode_segment("whisper-small", samples, True, gallery)
+            self.assertEqual(payload["text_raw"].split("\n"), ["甲", "乙", "乙"])
+            self.assertEqual(payload["speakers"], ["1", "1、2", "2"])
+            self.assertTrue(any(value > 0 for value in seen))
+            self.assertTrue(any(value < 0 for value in seen))
+
+        asyncio.run(run())
+
+    def test_translate_request_uses_chat_completions(self):
+        source = extract("LOCALPY", "LOCALPY")
+        self.assertIn("/v1/chat/completions", source)
+        self.assertNotIn('"/completion"', source)
+        self.assertIn("sys.executable", source)
+        self.assertNotIn('"python3"', source)
 
 
 if __name__ == "__main__":

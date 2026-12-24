@@ -84,6 +84,7 @@ it("lets the user choose engines and does not start the backend until local mode
       { id: "whisper-turbo", label: "Whisper large-v3-turbo", license: "MIT", bytes: 1, state: "downloading", percent: 42 },
       { id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1, state: "ready" },
       { id: "speakers", label: "多人聲分辨", license: "MIT", bytes: 1, state: "unavailable", reason: "僅支援 Apple Silicon" },
+      { id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1, state: "failed", reason: "下載失敗，請檢查網路後重試" },
     ],
   });
   const text = document.getElementById("local-models-status")!.textContent ?? "";
@@ -91,4 +92,7 @@ it("lets the user choose engines and does not start the backend until local mode
   expect(text).toContain("下載中 42%");
   expect(text).toContain("已下載");
   expect(text).toContain("僅支援 Apple Silicon");
+  expect(text).toContain("下載失敗，請檢查網路後重試");
+  const retry = [...document.querySelectorAll("button")].find((button) => button.textContent === "重試下載");
+  expect(retry?.disabled).toBe(false);
 });

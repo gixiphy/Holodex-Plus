@@ -150,7 +150,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       modelPort = undefined;
       return;
     }
-    if (!status) return;
+    if (!status || modelPort) return;
     status.textContent = "正在查詢本機模型…";
     try {
       modelPort = chrome.runtime.connect({ name: "local-models" } as never);
@@ -179,13 +179,14 @@ document.addEventListener("DOMContentLoaded", async () => {
         state.textContent = item.state === "ready" ? "已下載"
           : item.state === "downloading" ? `下載中 ${item.percent ?? 0}%`
           : item.state === "unavailable" ? `不可用：${item.reason}`
+          : item.state === "failed" ? item.reason
           : `未下載，約 ${Math.round(item.bytes / 1e6)} MB`;
         row.append(title, state);
-        if (item.state === "missing" || item.state === "unavailable") {
+        if (item.state === "missing" || item.state === "failed" || item.state === "unavailable") {
           const button = document.createElement("button");
           button.type = "button";
           button.className = "rounded bg-pink-600 px-3 py-1";
-          button.textContent = "下載";
+          button.textContent = item.state === "failed" ? "重試下載" : "下載";
           button.disabled = item.state === "unavailable";
           button.addEventListener("click", () => modelPort?.postMessage({ download: item.id }));
           row.appendChild(button);
@@ -194,7 +195,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
     });
     modelPort.onDisconnect.addListener(() => {
+      modelPort = undefined;
       if (models.open && status && !status.childElementCount) status.textContent = "無法連線本機後端，請重跑安裝指令。";
     });
   });
+  if (models && location.hash === "#local-models") {
+    models.open = true;
+    models.dispatchEvent(new Event("toggle"));
+  }
 });

@@ -100,10 +100,11 @@ import json
 import os
 import platform
 import shutil
-import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -117,6 +118,28 @@ SPEAKER_THRESHOLD = 0.5
 QUEUE_LIMIT = 2
 LOAD_TIMEOUT = 120
 IDLE_TRANSLATE = 120
+# Wait for the child, and stop it if the parent closes stdin. Exit with the child's code.
+CHILD_GUARD = (
+    "import os,select,subprocess,sys\n"
+    "quiet=len(sys.argv)>1 and sys.argv[1]=='quiet'\n"
+    "args=sys.argv[2:] if quiet else sys.argv[1:]\n"
+    "kw={'stdout':subprocess.DEVNULL,'stderr':subprocess.DEVNULL} if quiet else {}\n"
+    "proc=subprocess.Popen(args,**kw)\n"
+    "fd=sys.stdin.fileno()\n"
+    "while True:\n"
+    "    code=proc.poll()\n"
+    "    if code is not None:\n"
+    "        raise SystemExit(code if code>=0 else 1)\n"
+    "    ready,_,_=select.select([fd],[],[],0.2)\n"
+    "    if ready and not os.read(fd,1024):\n"
+    "        proc.terminate()\n"
+    "        try:\n"
+    "            proc.wait(5)\n"
+    "        except Exception:\n"
+    "            proc.kill()\n"
+    "        code=proc.poll()\n"
+    "        raise SystemExit(code if isinstance(code,int) and code>=0 else 1)\n"
+)
 
 WHISPER_FILES = {
     "whisper-small": "ggml-small-q5_1.bin",
@@ -294,7 +317,7 @@ def model_status():
         if current and current.get("state") == "downloading":
             state, extra = "downloading", {"percent": current.get("percent", 0)}
         elif current and current.get("state") == "error":
-            state, extra = "unavailable", {"reason": current.get("reason", "下載失敗")}
+            state, extra = "failed", {"reason": current.get("reason", "下載失敗")}
         elif reason:
             state, extra = "unavailable", {"reason": reason}
         elif item_ready(key):
@@ -337,7 +360,7 @@ def cosine(a, b) -> float:
 
 
 def split_speakers(segments, duration: float):
-    """Split one VAD segment. Overlap of 0.5s or more stays one chunk."""
+    """Split one VAD segment. Only overlap of 0.5s or more stays unsplit."""
     cleaned = []
     for start, end, speaker in segments:
         start = max(0.0, float(start))
@@ -346,30 +369,68 @@ def split_speakers(segments, duration: float):
             continue
         cleaned.append((start, end, str(speaker)))
     cleaned.sort()
-    overlapped = set()
-    for i, (a0, a1, sa) in enumerate(cleaned):
-        for b0, b1, sb in cleaned[i + 1:]:
-            if sa == sb:
-                continue
-            overlap = min(a1, b1) - max(a0, b0)
-            if overlap >= 0.5:
-                overlapped.add(sa)
-                overlapped.add(sb)
-    if overlapped:
-        return [{"start": 0.0, "end": duration, "overlap": sorted(overlapped, key=lambda s: int(s) if s.isdigit() else s)}]
     if not cleaned:
-        return [{"start": 0.0, "end": duration, "overlap": None}]
-    chunks = []
-    for start, end, speaker in cleaned:
-        if chunks and chunks[-1]["speaker"] == speaker and start <= chunks[-1]["end"] + 0.05:
-            chunks[-1]["end"] = max(chunks[-1]["end"], end)
+        return [{"start": 0.0, "end": duration, "overlap": None, "speaker": None}]
+    bounds = {0.0, float(duration)}
+    for start, end, _speaker in cleaned:
+        bounds.add(start)
+        bounds.add(end)
+    points = sorted(bounds)
+    regions = []
+    for left, right in zip(points, points[1:]):
+        if right - left <= 1e-6:
+            continue
+        mid = (left + right) / 2
+        active = tuple(sorted({speaker for start, end, speaker in cleaned if start <= mid < end}))
+        if regions and regions[-1][2] == active and abs(regions[-1][1] - left) < 1e-6:
+            regions[-1] = (regions[-1][0], right, active)
         else:
-            chunks.append({"start": start, "end": end, "speaker": speaker, "overlap": None})
-    if chunks[0]["start"] > 0:
+            regions.append((left, right, active))
+    chunks = []
+    for start, end, active in regions:
+        if len(active) >= 2 and end - start >= 0.5:
+            chunks.append({"start": start, "end": end, "overlap": list(active), "speaker": None})
+            continue
+        speaker = active[0] if active else (chunks[-1]["speaker"] if chunks else None)
+        if chunks and not chunks[-1]["overlap"] and chunks[-1]["speaker"] == speaker:
+            chunks[-1]["end"] = end
+        else:
+            chunks.append({"start": start, "end": end, "overlap": None, "speaker": speaker})
+    if chunks:
         chunks[0]["start"] = 0.0
-    if chunks[-1]["end"] < duration:
-        chunks[-1]["end"] = duration
-    return chunks
+        chunks[-1]["end"] = float(duration)
+    return chunks or [{"start": 0.0, "end": duration, "overlap": None, "speaker": None}]
+
+
+def exclusive_audio(audio, segments, speaker, duration: float):
+    """Keep only the samples where this diarization speaker is alone."""
+    import numpy as np
+
+    cleaned = []
+    for start, end, name in segments:
+        start = max(0.0, float(start))
+        end = min(duration, float(end))
+        if end > start:
+            cleaned.append((start, end, str(name)))
+    pieces = []
+    bounds = {0.0, float(duration)}
+    for start, end, _name in cleaned:
+        bounds.add(start)
+        bounds.add(end)
+    points = sorted(bounds)
+    for left, right in zip(points, points[1:]):
+        if right - left <= 1e-6:
+            continue
+        mid = (left + right) / 2
+        active = {name for start, end, name in cleaned if start <= mid < end}
+        if active == {str(speaker)}:
+            begin = int(left * 16000)
+            finish = max(begin + 1, int(right * 16000))
+            pieces.append(np.asarray(audio[begin:finish], dtype=np.float32))
+    if not pieces:
+        return np.zeros(0, dtype=np.float32), 0.0
+    joined = np.concatenate(pieces)
+    return joined, len(joined) / 16000.0
 
 
 class SpeakerGallery:
@@ -388,15 +449,14 @@ class SpeakerGallery:
             count = person["n"]
             person["mean"] = [(m * count + v) / (count + 1) for m, v in zip(person["mean"], embedding)]
             person["n"] = count + 1
-            return best_id if self.labeled else ""
+            return best_id
         if duration < 1.0 or len(self.people) >= SPEAKER_LIMIT:
             return ""
         new_id = str(len(self.people) + 1)
         self.people.append({"id": new_id, "mean": list(embedding), "n": 1})
         if len(self.people) >= 2:
             self.labeled = True
-            return new_id
-        return ""
+        return new_id
 
 
 def enqueue_segment(queue: list, item, limit: int = QUEUE_LIMIT):
@@ -573,11 +633,12 @@ async def decode_segment(model: str, samples, speakers: bool, gallery: SpeakerGa
 
     audio = np.asarray(samples, dtype=np.float32)
     duration = len(audio) / 16000.0
-    chunks = [{"start": 0.0, "end": duration, "overlap": None}]
-    if speakers:
-        chunks = split_speakers(await diarize(audio), duration)
+    chunks = [{"start": 0.0, "end": duration, "overlap": None, "speaker": None}]
 
     lines, labels, languages = [], [], []
+    diarized = await diarize(audio) if speakers else []
+    if speakers:
+        chunks = split_speakers(diarized, duration)
     for chunk in chunks:
         start = int(chunk["start"] * 16000)
         end = max(start + 1, int(chunk["end"] * 16000))
@@ -589,18 +650,19 @@ async def decode_segment(model: str, samples, speakers: bool, gallery: SpeakerGa
         if speakers:
             if chunk.get("overlap"):
                 ids = []
-                for _ in chunk["overlap"]:
-                    assigned = gallery.assign(await embed(piece), (end - start) / 16000.0)
+                for speaker in chunk["overlap"]:
+                    exclusive, span = exclusive_audio(audio, diarized, speaker, duration)
+                    if span <= 0:
+                        continue
+                    assigned = gallery.assign(await embed(exclusive), span)
                     if assigned and assigned not in ids:
                         ids.append(assigned)
-                if gallery.labeled and len(ids) >= 2:
+                if len(ids) >= 2:
                     label = "、".join(ids)
-                elif gallery.labeled and ids:
+                elif ids:
                     label = ids[0]
             else:
                 label = gallery.assign(await embed(piece), (end - start) / 16000.0)
-                if not gallery.labeled:
-                    label = ""
         lines.append(text)
         labels.append(label)
         languages.append(language)
@@ -621,10 +683,26 @@ async def recognize(model: str, samples):
         await main.ensure_models_loaded()
         text = await asyncio.to_thread(main.decode_audio_sync, samples)
         return main.clean_sense_voice_text(text), ""
+    return await decode_whisper_locked(model, samples)
+
+
+async def decode_whisper_locked(model: str, samples):
+    """Keep the decode lock until the worker thread really finishes."""
+    await whisper_decode_lock.acquire()
     if hooks["decode_whisper"] is not None:
-        return await hooks["decode_whisper"](model, samples)
-    async with whisper_decode_lock:
-        return await asyncio.to_thread(decode_whisper_sync, model, samples)
+        task = asyncio.ensure_future(hooks["decode_whisper"](model, samples))
+    else:
+        task = asyncio.ensure_future(asyncio.to_thread(decode_whisper_sync, model, samples))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await asyncio.shield(task)
+        except Exception:
+            pass
+        raise
+    finally:
+        whisper_decode_lock.release()
 
 
 def decode_whisper_sync(model: str, samples):
@@ -920,20 +998,8 @@ async def start_llama():
         binary = str(llama_binary())
         model = str(MODELS / "Hy-MT3-1.8B-Q4_K_M.gguf")
         args = llama_args(binary, model, sock)
-        wrapper = (
-            "import os,sys,subprocess,signal\n"
-            "proc=subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-            "try:\n"
-            "    sys.stdin.buffer.read()\n"
-            "finally:\n"
-            "    proc.send_signal(signal.SIGTERM)\n"
-            "    try:\n"
-            "        proc.wait(5)\n"
-            "    except Exception:\n"
-            "        proc.kill()\n"
-        )
         proc = subprocess.Popen(
-            [os.environ.get("HOLODEX_PYTHON", "python3"), "-c", wrapper, *args],
+            [sys.executable, "-c", CHILD_GUARD, "quiet", *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -973,8 +1039,8 @@ async def call_llama(text: str, target: str, req_id: str = "") -> str:
 
     sock = llama["sock"]
     body = json.dumps({
-        "prompt": translation_prompt(text, target),
-        "n_predict": 256,
+        "messages": [{"role": "user", "content": translation_prompt(text, target)}],
+        "max_tokens": 256,
         "temperature": 0.7,
         "top_p": 0.6,
         "top_k": 20,
@@ -989,13 +1055,15 @@ async def call_llama(text: str, target: str, req_id: str = "") -> str:
             http_calls[req_id] = conn
         try:
             conn.sock.connect(sock)
-            conn.request("POST", "/completion", body=body, headers={"Content-Type": "application/json"})
+            conn.request("POST", "/v1/chat/completions", body=body, headers={"Content-Type": "application/json"})
             response = conn.getresponse()
             raw = response.read()
             if response.status != 200:
                 raise RuntimeError("llama http")
             payload = json.loads(raw.decode())
-            return (payload.get("content") or "").strip()
+            choices = payload.get("choices") or []
+            message = (choices[0].get("message") or {}) if choices else {}
+            return str(message.get("content") or "").strip()
         finally:
             if req_id and http_calls.get(req_id) is conn:
                 http_calls.pop(req_id, None)
@@ -1082,8 +1150,9 @@ async def download_item(item: str):
             await fetch_file(item, meta, index, len(files))
         unpack_item(item)
         downloads.pop(item, None)
-    except Exception:
-        downloads[item] = {"state": "error", "reason": "檔案核對失敗"}
+    except Exception as error:
+        reason = "檔案核對失敗" if str(error) == "sha" else "下載失敗，請檢查網路後重試"
+        downloads[item] = {"state": "error", "reason": reason}
 
 
 async def fetch_file(item: str, meta: dict, index: int, total: int):
@@ -1095,16 +1164,8 @@ async def fetch_file(item: str, meta: dict, index: int, total: int):
     if dest.is_file() and sha256_file(dest) == meta["sha256"]:
         downloads[item] = {"state": "downloading", "percent": int((index + 1) * 100 / total)}
         return
-    wrapper = (
-        "import sys,subprocess,signal\n"
-        "proc=subprocess.Popen(sys.argv[1:])\n"
-        "try:\n"
-        "    sys.stdin.buffer.read()\n"
-        "finally:\n"
-        "    proc.send_signal(signal.SIGTERM)\n"
-    )
     proc = subprocess.Popen(
-        ["python3", "-c", wrapper, "curl", "-L", "--fail", "--retry", "2", "-C", "-",
+        [sys.executable, "-c", CHILD_GUARD, "curl", "-L", "--fail", "--retry", "2", "-C", "-",
          "-o", str(partial), meta["url"]],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,

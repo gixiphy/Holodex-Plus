@@ -28,6 +28,13 @@ function labelLines(text: string, speakers?: string[]) {
   }).join("\n");
 }
 
+function localTranslateNote(error: string) {
+  if (error === "timeout") return "模型仍在載入，請稍後重試。";
+  if (error === "local-timeout") return "本機翻譯模型載入逾時，目前僅顯示原文。";
+  if (/[\u4e00-\u9fff]/.test(error)) return error;
+  return "本機翻譯模型無法使用，目前僅顯示原文。";
+}
+
 function stripForTranslation(text: string) {
   return text.split("\n").map((line) => line.replace(/^推測說話者 [^：]+：/, "")).join("\n");
 }
@@ -250,12 +257,19 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
         : error === "timeout" ? (translationModel === "hy-mt3"
           ? "模型仍在載入，請稍後重試。"
           : "語言包載入已 30 秒沒有進度，請檢查網路後重試。")
-        : error === "local-unavailable" || error === "local-failed" || error === "local-timeout"
-          ? "本機翻譯模型無法使用，目前僅顯示原文。"
+        : translationModel === "hy-mt3"
+          ? localTranslateNote(error)
         : "Chrome 翻譯失敗，請重試。";
+      const openSettings = translationModel === "hy-mt3" && /下載|重跑|不可用|支援/.test(error + note);
       overlay?.setNote(note, {
-        label: error === "downloadable" ? "下載語言包" : "重試",
-        click: () => void translate(lastPlain, true),
+        label: error === "downloadable" ? "下載語言包" : openSettings ? "開啟設定" : "重試",
+        click: (event) => {
+          if (openSettings) {
+            if (event.isTrusted) void chrome.runtime.sendMessage({ type: "local-models-setup" });
+            return;
+          }
+          void translate(lastPlain, true);
+        },
       });
     } else {
       overlay?.setNote(null);
