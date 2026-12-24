@@ -1,4 +1,5 @@
 import "./voice";
+import "./local-translate";
 import { openHolodexUrl } from "@utils";
 import {
   action,

@@ -14,7 +14,7 @@
           <div class="mt-3 space-y-3">
             <p>直播與沒有 CC 的影片需要本機語音辨識。一般影片的 CC 翻譯可直接使用。</p>
             <div id="livecaption-mac" class="space-y-3" hidden>
-              <p>在 macOS 的 Google Chrome 只需安裝一次。安裝程式會下載 Python 環境、LiveCaption 和語音模型，並註冊 Chrome 本機啟動程式。請預留約 1 GB 空間。</p>
+              <p>在 macOS 的 Google Chrome 只需安裝一次。安裝程式會下載 Python 環境、LiveCaption、語音模型和 llama.cpp 元件（約 18 MB），並註冊 Chrome 本機啟動程式。請預留約 1 GB 空間。安裝完成後請重新整理播放頁和設定頁。</p>
               <ol class="list-decimal pl-5 space-y-2">
                 <li>確認已安裝 <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener" class="text-blue-400 underline">uv</a>。有 Homebrew 的話可執行 <code>brew install uv</code>。</li>
                 <li><a id="livecaption-download" download="install-livecaption.sh" class="text-blue-400 underline">下載安裝程式</a>，將檔案存到「下載項目」。</li>
@@ -24,6 +24,13 @@
               <p>看到「安裝完成」後，回到播放器按翻譯鍵。最後一個播放器關閉翻譯時，擴充功能啟動的後端會一起停止。</p>
             </div>
             <p>也可依照 <a href="https://github.com/begin0808/LiveCaption#readme" target="_blank" rel="noopener" class="text-blue-400 underline">LiveCaption 安裝說明</a> 手動啟動本機後端，使用預設連接埠 8000。</p>
+          </div>
+        </details>
+        <details id="local-models" class="rounded-lg bg-gray-800 p-4 text-sm" lang="zh-Hant">
+          <summary class="cursor-pointer text-lg font-bold text-pink-500">本機模型</summary>
+          <div class="mt-3 space-y-3">
+            <p>展開後才會啟動本機後端查詢狀態。安裝程式會先在終端機檢查元件；選到 Hy-MT3 或 Whisper 時會再檢查一次。翻譯或辨識進行中不會第一次載入尚未檢查的元件。下載只在按下按鈕後開始。語音、原文與譯文都留在這台機器。播放器翻譯鍵依序為開啟翻譯、多人聲辨識翻譯、關閉翻譯。多人聲要先下載模型（約 35 MB）。字幕上的 ① 是推測編號，不是身分確認。</p>
+            <div id="local-models-status" class="space-y-3"></div>
           </div>
         </details>
       </form>

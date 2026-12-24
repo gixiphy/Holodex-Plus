@@ -111,7 +111,8 @@ describe("Twitch player translation", () => {
     expect(second.contains(overlay())).toBe(true);
     expect(first.contains(overlay())).toBe(false);
     button.click();
-    expect(stop).toHaveBeenCalledOnce();
+    button.click();
+    expect(stop).toHaveBeenCalledTimes(2);
     expect(pause).not.toHaveBeenCalled();
     isOff(button);
   });
@@ -122,6 +123,8 @@ describe("Twitch player translation", () => {
     button.click();
     expect(play).toHaveBeenCalledOnce();
     expect(overlay()!.textContent).toContain("等待影片開始播放");
+    button.click();
+    expect(play).toHaveBeenCalledOnce();
     button.click();
     isOff(button);
     document.querySelector("video")!.dispatchEvent(new Event("playing"));
@@ -134,6 +137,7 @@ describe("Twitch player translation", () => {
   it("does not start from a cancelled wait even if playback begins", async () => {
     const button = await mount();
     addPlayButton();
+    button.click();
     button.click();
     button.click();
     startPlaying();
@@ -152,6 +156,18 @@ describe("Twitch player translation", () => {
     isOff(button);
   });
 
+  it("keeps the playback timeout after switching to speaker translation", async () => {
+    const button = await mount();
+    addPlayButton();
+    vi.useFakeTimers();
+    button.click();
+    button.click();
+    expect(overlay()!.textContent).toContain("開始後會使用多人聲辨識翻譯");
+    vi.advanceTimersByTime(20000);
+    expect(overlay()!.textContent).toContain("影片尚未開始播放");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it.each(["video-ad-label", "video-ad-countdown"])("waits for %s to go away and can be cancelled", async (target) => {
     const button = await mount();
     const ad = document.createElement("span");
@@ -162,6 +178,7 @@ describe("Twitch player translation", () => {
     container.append(wrapper);
     button.click();
     expect(overlay()!.textContent).toContain("廣告結束後");
+    button.click();
     button.click();
     wrapper.remove();
     await new Promise((resolve) => setTimeout(resolve));
@@ -189,13 +206,29 @@ describe("Twitch player translation", () => {
   });
 
   it("stops watching the page once turned off", async () => {
-    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
-    const remove = vi.spyOn(window, "removeEventListener");
     const button = await mount();
+    // Track only this session: the button's own observer stays alive so the button can be remounted.
+    const live = new Set<MutationObserver>();
+    const { observe, disconnect } = MutationObserver.prototype;
+    vi.spyOn(MutationObserver.prototype, "observe").mockImplementation(function (this: MutationObserver, ...args) {
+      live.add(this);
+      return observe.apply(this, args);
+    });
+    const disconnected = vi.spyOn(MutationObserver.prototype, "disconnect").mockImplementation(function (this: MutationObserver) {
+      live.delete(this);
+      return disconnect.call(this);
+    });
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    button.click();
+    // One observer watches the page, the other keeps the caption overlay placed.
+    expect(live.size).toBe(2);
+    const popstate = add.mock.calls.filter(([type]) => type === "popstate");
+    expect(popstate).toHaveLength(1);
     button.click();
     button.click();
-    expect(disconnect).toHaveBeenCalledOnce();
-    expect(remove).toHaveBeenCalledWith("popstate", expect.any(Function));
+    expect(live.size).toBe(0);
+    expect(remove).toHaveBeenCalledWith(...popstate[0]);
   });
 
   it("shows capture and backend failures and turns the button off", async () => {
