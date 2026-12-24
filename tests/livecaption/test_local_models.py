@@ -1,0 +1,310 @@
+import asyncio
+import hashlib
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+INSTALLER = (ROOT / "public" / "install-livecaption.sh").read_text()
+
+
+def extract(marker, end):
+    start = INSTALLER.index(f"<<'{marker}'\n") + len(f"<<'{marker}'\n")
+    stop = INSTALLER.index(f"\n{end}\n", start)
+    return INSTALLER[start:stop] + "\n"
+
+
+class FakeMain:
+    active_connections = 0
+    last_active_time = None
+    loads = 0
+
+    class Vad:
+        def __init__(self):
+            self.chunks = []
+            self.ready = []
+
+        def accept_waveform(self, pcm):
+            self.ready.append(list(pcm))
+
+        def empty(self):
+            return not self.ready
+
+        @property
+        def front(self):
+            samples = self.ready[0]
+            return type("Seg", (), {"samples": samples})()
+
+        def pop(self):
+            self.ready.pop(0)
+
+    @staticmethod
+    def create_vad():
+        return FakeMain.Vad()
+
+    @staticmethod
+    async def ensure_models_loaded():
+        FakeMain.loads += 1
+
+    @staticmethod
+    def decode_audio_sync(samples):
+        return "sense"
+
+    @staticmethod
+    def clean_sense_voice_text(text):
+        return text
+
+    class App:
+        async def __call__(self, scope, receive, send):
+            await send({"type": "websocket.close", "code": 1000})
+
+    app = App()
+    cc_s2t = None
+
+
+def load_modules(directory: Path):
+    (directory / "main.py").write_text("raise RuntimeError('stub')\n")
+    (directory / "host.py").write_text(extract("HOSTPY", "HOSTPY"))
+    (directory / "local_models.py").write_text(extract("LOCALPY", "LOCALPY"))
+    sys.path.insert(0, str(directory))
+    sys.modules["main"] = FakeMain
+    spec = importlib.util.spec_from_file_location("local_models", directory / "local_models.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.hooks["main"] = FakeMain
+    module.BASE = directory
+    module.MODELS = directory / "models"
+    module.MODELS.mkdir()
+    return module
+
+
+class LocalModelsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.models = load_modules(self.dir)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        sys.modules.pop("local_models", None)
+        sys.modules.pop("main", None)
+
+    def test_installer_pins_offline_llama_and_hides_logs(self):
+        args = self.models.llama_args("/bin/llama-server", "/m.gguf", "/tmp/hdx/llama.sock")
+        self.assertIn("--offline", args)
+        self.assertIn("--no-ui", args)
+        self.assertTrue(args[args.index("--host") + 1].endswith(".sock"))
+        self.assertNotIn("--port", args)
+        source = extract("LOCALPY", "LOCALPY")
+        self.assertIn("stdout=subprocess.DEVNULL", source)
+        self.assertIn("stderr=subprocess.DEVNULL", source)
+        host = extract("HOSTPY", "HOSTPY")
+        self.assertIn('dict(scope["headers"]).get(b"origin") != origin', host)
+        self.assertIn("/holodex/", host)
+
+    def test_queue_drops_oldest_and_sha_mismatch_is_rejected(self):
+        queue = []
+        self.models.enqueue_segment(queue, "a")
+        self.models.enqueue_segment(queue, "b")
+        dropped = self.models.enqueue_segment(queue, "c")
+        self.assertEqual(dropped, 1)
+        self.assertEqual(queue, ["b", "c"])
+        path = self.dir / "bad.bin"
+        path.write_bytes(b"nope")
+        self.assertNotEqual(self.models.sha256_file(path), "0" * 64)
+
+    def test_speaker_split_overlap_and_gallery_are_per_connection(self):
+        duration = 3.0
+        overlapped = self.models.split_speakers([(0, 2, 0), (1.2, 3, 1)], duration)
+        self.assertEqual(len(overlapped), 1)
+        self.assertTrue(overlapped[0]["overlap"])
+        split = self.models.split_speakers([(0, 1.2, 0), (1.2, 3, 1)], duration)
+        self.assertEqual(len(split), 2)
+        first = self.models.SpeakerGallery()
+        second = self.models.SpeakerGallery()
+        a = [1.0, 0.0]
+        b = [0.0, 1.0]
+        self.assertEqual(first.assign(a, 1.5), "")
+        self.assertEqual(first.assign(b, 1.5), "2")
+        self.assertEqual(first.assign(a, 1.5), "1")
+        self.assertEqual(second.assign(a, 1.5), "")
+        self.assertEqual(len(second.people), 1)
+
+    def test_whisper_models_do_not_replace_each_other(self):
+        self.models.whisper_models["whisper-small"] = {"model": "small", "users": 1}
+        self.models.whisper_models["whisper-turbo"] = {"model": "turbo", "users": 1}
+        self.models.release_whisper("whisper-small")
+        self.assertNotIn("whisper-small", self.models.whisper_models)
+        self.assertEqual(self.models.whisper_models["whisper-turbo"]["model"], "turbo")
+
+    def test_invalid_voice_query_is_rejected(self):
+        async def run():
+            incoming = asyncio.Queue()
+            outgoing = []
+
+            async def receive():
+                return await incoming.get()
+
+            async def send(message):
+                outgoing.append(message)
+
+            await incoming.put({"type": "websocket.connect"})
+            await self.models.handle(
+                {"type": "websocket", "path": "/holodex/voice", "query_string": b"model=cloud&speakers=0"},
+                receive,
+                send,
+            )
+            self.assertEqual(outgoing[-1]["code"], 1008)
+
+        asyncio.run(run())
+
+    def test_sensevoice_speaker_path_counts_connections_and_reloads(self):
+        async def run():
+            FakeMain.active_connections = 0
+            FakeMain.loads = 0
+            self.models.hooks["platform"] = {
+                "system": "Darwin", "machine": "arm64", "macos": (14, 0), "whisper": True,
+            }
+            (self.models.MODELS / "sherpa-onnx-pyannote-segmentation-3-0").mkdir()
+            (self.models.MODELS / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx").write_bytes(b"x")
+            (self.models.MODELS / "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx").write_bytes(b"x")
+
+            async def diarize(audio):
+                return [(0, 1.2, 0), (1.2, 2.4, 1)]
+
+            async def embed(audio):
+                return [1.0, 0.0] if float(audio[0]) >= 0 else [0.0, 1.0]
+
+            self.models.hooks["diarize"] = diarize
+            self.models.hooks["embed"] = embed
+            incoming = asyncio.Queue()
+            outgoing = []
+
+            async def receive():
+                return await incoming.get()
+
+            async def send(message):
+                outgoing.append(message)
+
+            task = asyncio.create_task(self.models.handle(
+                {"type": "websocket", "path": "/holodex/voice", "query_string": b"model=sensevoice&speakers=1"},
+                receive,
+                send,
+            ))
+            await incoming.put({"type": "websocket.connect"})
+            await asyncio.sleep(0.05)
+            self.assertEqual(FakeMain.active_connections, 1)
+            import array
+            pcm = array.array("h", [1000] * 1600).tobytes()
+            await incoming.put({"type": "websocket.receive", "bytes": pcm})
+            await asyncio.sleep(0.1)
+            await incoming.put({"type": "websocket.disconnect"})
+            await task
+            self.assertEqual(FakeMain.active_connections, 0)
+            self.assertGreaterEqual(FakeMain.loads, 1)
+
+        asyncio.run(run())
+
+    def test_cancel_stops_a_running_translation(self):
+        async def run():
+            started = asyncio.Event()
+            released = asyncio.Event()
+
+            async def translate(text, source, target):
+                started.set()
+                await released.wait()
+                return "done"
+
+            self.models.hooks["translate"] = translate
+            incoming = asyncio.Queue()
+            outgoing = []
+
+            async def receive():
+                return await incoming.get()
+
+            async def send(message):
+                outgoing.append(message)
+
+            task = asyncio.create_task(self.models.handle(
+                {"type": "websocket", "path": "/holodex/translate", "query_string": b""},
+                receive,
+                send,
+            ))
+            await incoming.put({"type": "websocket.connect"})
+            await incoming.put({"type": "websocket.receive", "text": json.dumps({
+                "id": "1", "text": "hello", "source": "en", "target": "zh-Hant",
+            })})
+            await started.wait()
+            await incoming.put({"type": "websocket.receive", "text": json.dumps({"cancel": "1"})})
+            await asyncio.sleep(0.05)
+            self.assertNotIn("1", self.models.translate_jobs)
+            released.set()
+            await incoming.put({"type": "websocket.disconnect"})
+            await task
+            texts = [json.loads(item["text"]) for item in outgoing if item.get("type") == "websocket.send"]
+            self.assertFalse(any(item.get("text") == "done" for item in texts))
+
+        asyncio.run(run())
+
+    def test_cancel_closes_the_llama_request(self):
+        closed = []
+
+        class Conn:
+            sock = None
+
+            def close(self):
+                closed.append(True)
+
+        self.models.http_calls["7"] = Conn()
+        self.models.cancel_job("7")
+        self.assertEqual(closed, [True])
+        self.assertNotIn("7", self.models.http_calls)
+
+    def test_sha_mismatch_deletes_the_partial_download(self):
+        meta = {
+            "name": "bad.bin",
+            "url": "https://example.invalid/bad.bin",
+            "sha256": "0" * 64,
+            "bytes": 4,
+        }
+
+        class Proc:
+            def __init__(self, args, **_kwargs):
+                Path(args[args.index("-o") + 1]).write_bytes(b"nope")
+                self.returncode = 0
+                self.stdin = mock.Mock()
+
+            def poll(self):
+                return 0
+
+            def kill(self):
+                pass
+
+        with mock.patch.object(self.models.subprocess, "Popen", Proc):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(self.models.fetch_file("whisper-small", meta, 0, 1))
+        self.assertFalse((self.models.MODELS / "bad.bin.part").exists())
+        self.assertFalse((self.models.MODELS / "bad.bin").exists())
+
+    def test_whisper_model_loads_again_after_release(self):
+        loads = []
+
+        def factory(name):
+            loads.append(name)
+            return name
+
+        self.models.hooks["whisper_factory"] = factory
+        asyncio.run(self.models.acquire_whisper("whisper-small"))
+        self.models.release_whisper("whisper-small")
+        self.assertNotIn("whisper-small", self.models.whisper_models)
+        asyncio.run(self.models.acquire_whisper("whisper-small"))
+        self.assertEqual(loads, ["whisper-small", "whisper-small"])
+        self.assertEqual(self.models.whisper_models["whisper-small"]["users"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,6 +26,13 @@
             <p>也可依照 <a href="https://github.com/begin0808/LiveCaption#readme" target="_blank" rel="noopener" class="text-blue-400 underline">LiveCaption 安裝說明</a> 手動啟動本機後端，使用預設連接埠 8000。</p>
           </div>
         </details>
+        <details id="local-models" class="rounded-lg bg-gray-800 p-4 text-sm" lang="zh-Hant">
+          <summary class="cursor-pointer text-lg font-bold text-pink-500">本機模型</summary>
+          <div class="mt-3 space-y-3">
+            <p>展開後才會啟動本機後端查詢狀態。下載只在按下按鈕後開始。語音、原文與譯文都留在這台機器。</p>
+            <div id="local-models-status" class="space-y-3"></div>
+          </div>
+        </details>
       </form>
     </div>
     <script type="module" src="./index.ts"></script>

@@ -9,7 +9,28 @@ import {
 import { observeCaptionText } from "./observer";
 import { createCaptionOverlay, type CaptionOverlay } from "./overlay";
 import { installTranslationButton, previewPlayButton, TWITCH_PLAYER } from "./player";
+import { localTranslator } from "./local-translator";
 import { BuiltInTranslator, detectSource } from "./translator";
+import type { VoiceChoice } from "./voice";
+
+const VOICE_MODELS = new Set(["sensevoice", "whisper-small", "whisper-turbo"]);
+const TRANSLATION_MODELS = new Set(["browser", "hy-mt3"]);
+
+function allowed(value: unknown, choices: Set<string>, fallback: string) {
+  return typeof value === "string" && choices.has(value) ? value : fallback;
+}
+
+function labelLines(text: string, speakers?: string[]) {
+  if (!speakers?.some(Boolean)) return text;
+  return text.split("\n").map((line, index) => {
+    const speaker = speakers[index];
+    return speaker ? `推測說話者 ${speaker}：${line}` : line;
+  }).join("\n");
+}
+
+function stripForTranslation(text: string) {
+  return text.split("\n").map((line) => line.replace(/^推測說話者 [^：]+：/, "")).join("\n");
+}
 
 export async function startBilingualCaptions(win: Window = window): Promise<() => void> {
   const showControl = await Options.get("bilingualCaptions");
@@ -18,7 +39,11 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
 
   const doc = win.document;
   const target = (await Options.get("captionTargetLanguage")) || "zh-Hant";
-  const adapter = new BuiltInTranslator(target);
+  const voiceModel = allowed(await Options.get("voiceModel"), VOICE_MODELS, "sensevoice");
+  const translationModel = allowed(await Options.get("translationModel"), TRANSLATION_MODELS, "browser");
+  const speakerLabels = (await Options.get("speakerLabels")) === true;
+  const voiceChoice: VoiceChoice = { model: voiceModel, speakers: speakerLabels };
+  const adapter = new BuiltInTranslator(target, translationModel === "hy-mt3" ? localTranslator(target) : undefined);
   const header = { channel: CAPTION_CHANNEL, version: CAPTION_VERSION };
   let overlay: CaptionOverlay | undefined;
   let stopCaptions: (() => void) | undefined;
@@ -27,6 +52,8 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   let voiceVideo: HTMLVideoElement | undefined;
   let stopWatching: (() => void) | undefined;
   let lastOriginal = "";
+  let lastPlain = "";
+  let lastSpeakers: string[] | undefined;
   let lastLanguage = "";
   let canDownload = false;
   let revision = 0;
@@ -35,6 +62,12 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   let timer: number | undefined;
 
   const control = installTranslationButton(doc, toggle);
+
+  function labeledTranslation(text: string) {
+    if (!text || !lastSpeakers?.some(Boolean)) return text;
+    if (text.split("\n").length !== lastPlain.split("\n").length) return text;
+    return labelLines(text, lastSpeakers);
+  }
 
   function display(text: string, note: string | null = null) {
     win.clearTimeout(timer);
@@ -178,7 +211,9 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       display("", "正在啟動 LiveCaption…");
       voiceVideo = video;
       try {
-        stopVoice = captureVoice(video, translate, finishVoice, () => display("", "正在聆聽播放器聲音…"));
+        stopVoice = captureVoice(video, (text, extra) => {
+          void translate(text, false, extra);
+        }, finishVoice, () => display("", "正在聆聽播放器聲音…"), voiceChoice);
       } catch {
         finishVoice("無法擷取此影片的聲音，請確認影片正在播放且允許擷取。");
       }
@@ -198,13 +233,13 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       // A line that finishes behind the speaker is still useful, but stays dimmed.
       if (!text || id > revision || id <= appliedRevision) return;
       appliedRevision = id;
-      overlay?.update(lastOriginal, text, true);
+      overlay?.update(lastOriginal, labeledTranslation(text), true);
       return;
     }
     win.clearTimeout(timer);
     // A download is not this line's outcome yet, but it still outranks older lines.
     appliedRevision = progress === undefined ? id : id - 1;
-    overlay?.update(lastOriginal, text);
+    overlay?.update(lastOriginal, labeledTranslation(text));
     if (progress !== undefined) {
       overlay?.setNote(progress === 100 ? "正在載入語言包…" :
         `正在下載語言包（${lastLanguage} → ${target}）${progress}%`);
@@ -212,11 +247,15 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       overlay?.setNote("瀏覽器不支援此語言組合，目前僅顯示原文。");
     } else if (error) {
       const note = error === "downloadable" ? `首次翻譯需下載語言包（${lastLanguage} → ${target}）。`
-        : error === "timeout" ? "語言包載入已 30 秒沒有進度，請檢查網路後重試。"
+        : error === "timeout" ? (translationModel === "hy-mt3"
+          ? "模型仍在載入，請稍後重試。"
+          : "語言包載入已 30 秒沒有進度，請檢查網路後重試。")
+        : error === "local-unavailable" || error === "local-failed" || error === "local-timeout"
+          ? "本機翻譯模型無法使用，目前僅顯示原文。"
         : "Chrome 翻譯失敗，請重試。";
       overlay?.setNote(note, {
         label: error === "downloadable" ? "下載語言包" : "重試",
-        click: () => void translate(lastOriginal, true),
+        click: () => void translate(lastPlain, true),
       });
     } else {
       overlay?.setNote(null);
@@ -224,13 +263,18 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     if (stopVoice && !error && progress === undefined) timer = win.setTimeout(() => display(""), 8000);
   }
 
-  async function translate(text: string, retry = false) {
-    display(text);
-    if (!text) return;
+  async function translate(text: string, retry = false, extra?: { language?: string; speakers?: string[] }) {
+    const plain = retry ? lastPlain : stripForTranslation(text);
+    const speakers = !speakerLabels ? undefined : retry ? lastSpeakers : extra?.speakers;
+    lastPlain = plain;
+    lastSpeakers = speakers;
+    display(labelLines(plain, speakers));
+    if (!plain) return;
     const id = revision;
     timer = win.setTimeout(() => overlay?.setNote("正在翻譯…"), 1500);
     try {
-      const sourceLanguage = retry ? lastLanguage : await detectSource(text, lastLanguage, !!stopVoice);
+      const sourceLanguage = retry ? lastLanguage
+        : extra?.language || await detectSource(plain, lastLanguage, !!stopVoice, voiceModel === "sensevoice");
       if (id !== revision) return;
       if (!sourceLanguage) return result(id, "");
       lastLanguage = sourceLanguage;
@@ -238,10 +282,10 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       canDownload = false;
       const parentOrigin = win.location.ancestorOrigins?.[0];
       if (!isTop && parentOrigin && isCaptionOrigin(parentOrigin)) {
-        win.parent.postMessage({ ...header, type: "caption", text, id, activate, sourceLanguage }, parentOrigin);
+        win.parent.postMessage({ ...header, type: "caption", text: plain, id, activate, sourceLanguage }, parentOrigin);
         return;
       }
-      const out = await adapter.translate(text, sourceLanguage, activate, win,
+      const out = await adapter.translate(plain, sourceLanguage, activate, win,
         (percent) => result(id, "", undefined, percent));
       result(id, out);
     } catch (error) {

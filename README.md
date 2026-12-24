@@ -10,7 +10,9 @@
 
 Holodex 多視窗可在各播放器獨立開關。在縮圖右上角按翻譯鍵，會開始播放該格並在影片就緒後翻譯。再次點擊會關閉翻譯，影片繼續播放。小視窗有譯文時，原文最多顯示兩行。
 
-語音只送往本機 LiveCaption，擴充功能要求後端停用逐字稿儲存和雲端翻譯。翻譯使用 Chrome 內建語言包。
+語音只送往本機 LiveCaption，擴充功能要求後端停用逐字稿儲存和雲端翻譯。翻譯預設使用 Chrome 內建語言包。
+
+選項中的「本機辨識引擎」可改選 Whisper small（約 190 MB，MIT）或 Whisper large-v3-turbo（約 574 MB，MIT）。Apple Silicon 優先使用 Metal，無法使用時退回 CPU 並在設定頁標示。Intel Mac 會標示 Whisper 不可用，SenseVoice 仍可使用。「翻譯模型」可改選 Hy-MT3 1.8B（約 1.35 GB，Apache-2.0），並一併下載 llama.cpp b13680（約 18 MB，MIT）。CC 與語音原文都走同一套翻譯選擇；選了本機模型卻無法使用時，只顯示原文與原因，不會改回瀏覽器翻譯。「推測說話者標籤」使用 sherpa-onnx 的 pyannote segmentation 3.0（MIT）與 3D-Speaker CAM++（Apache-2.0），只分析該格自己的音軌，標籤寫明是推測。未選擇新引擎時，行為與先前相同。已安裝 LiveCaption 的使用者需重跑安裝指令。這些模型不會在安裝時下載，請在設定頁展開「本機模型」後再下載。
 
 ### 首次設定 LiveCaption
 

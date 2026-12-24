@@ -82,9 +82,19 @@ document.addEventListener("DOMContentLoaded", async () => {
         item.selected = current === choice;
         select.appendChild(item);
       }
+      const labels: Record<string, string> = {
+        sensevoice: "SenseVoice（預設）",
+        "whisper-small": "Whisper small",
+        "whisper-turbo": "Whisper large-v3-turbo",
+        browser: "瀏覽器內建（預設）",
+        "hy-mt3": "Hy-MT3 1.8B",
+      };
       select.addEventListener("change", () =>
         Options.set(option, select.value as never),
       );
+      for (const item of Array.from(select.options)) {
+        if (labels[item.value]) item.textContent = labels[item.value];
+      }
       labelSection.appendChild(select);
     } else {
       // Toggle switch
@@ -130,4 +140,61 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     form.appendChild(container);
   }
+
+  const models = document.querySelector<HTMLDetailsElement>("#local-models");
+  const status = document.getElementById("local-models-status");
+  let modelPort: ReturnType<typeof chrome.runtime.connect> | undefined;
+  models?.addEventListener("toggle", () => {
+    if (!models.open) {
+      modelPort?.disconnect();
+      modelPort = undefined;
+      return;
+    }
+    if (!status) return;
+    status.textContent = "正在查詢本機模型…";
+    try {
+      modelPort = chrome.runtime.connect({ name: "local-models" } as never);
+    } catch {
+      status.textContent = "這個瀏覽器無法啟動本機後端。";
+      return;
+    }
+    modelPort.onMessage.addListener((message) => {
+      if (message?.reason) {
+        status.textContent = message.reason;
+        return;
+      }
+      if (message?.event !== "models" || !Array.isArray(message.items)) return;
+      status.replaceChildren();
+      if (message.whisperDevice) {
+        const device = document.createElement("p");
+        device.textContent = `Whisper 目前使用 ${message.whisperDevice}`;
+        status.appendChild(device);
+      }
+      for (const item of message.items) {
+        const row = document.createElement("div");
+        row.className = "rounded bg-gray-900 p-3 space-y-1";
+        const title = document.createElement("p");
+        title.textContent = `${item.label}（${item.license}，${Math.round(item.bytes / 1e6)} MB）`;
+        const state = document.createElement("p");
+        state.textContent = item.state === "ready" ? "已下載"
+          : item.state === "downloading" ? `下載中 ${item.percent ?? 0}%`
+          : item.state === "unavailable" ? `不可用：${item.reason}`
+          : `未下載，約 ${Math.round(item.bytes / 1e6)} MB`;
+        row.append(title, state);
+        if (item.state === "missing" || item.state === "unavailable") {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "rounded bg-pink-600 px-3 py-1";
+          button.textContent = "下載";
+          button.disabled = item.state === "unavailable";
+          button.addEventListener("click", () => modelPort?.postMessage({ download: item.id }));
+          row.appendChild(button);
+        }
+        status.appendChild(row);
+      }
+    });
+    modelPort.onDisconnect.addListener(() => {
+      if (models.open && status && !status.childElementCount) status.textContent = "無法連線本機後端，請重跑安裝指令。";
+    });
+  });
 });

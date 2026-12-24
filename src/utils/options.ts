@@ -9,6 +9,9 @@ const schema = {
   twitchAudioLock: true,
   bilingualCaptions: true,
   captionTargetLanguage: "zh-Hant",
+  voiceModel: "sensevoice",
+  translationModel: "browser",
+  speakerLabels: false,
   // openInHolodexContextMenu: false,
 };
 type Schema = typeof schema;
@@ -43,6 +46,20 @@ const descriptions: Partial<Record<keyof Schema, Description>> = {
     name: "字幕翻譯語言",
     description: "自動偵測原文語言。在 Chrome 點播放器翻譯按鈕即可開始或停止，直播和沒有 CC 的影片會使用本機 LiveCaption。首次使用請先完成上方設定。",
     choices: ["zh-Hant", "zh-Hans", "en", "ja"],
+  },
+  voiceModel: {
+    name: "本機辨識引擎",
+    description: "預設使用 SenseVoice。Whisper 需先下載模型，且只在 Apple Silicon 的 Chrome 可用。變更後請重新整理播放頁。",
+    choices: ["sensevoice", "whisper-small", "whisper-turbo"],
+  },
+  translationModel: {
+    name: "翻譯模型",
+    description: "預設使用瀏覽器內建翻譯。Hy-MT3 只在你明確選擇後使用，譯文留在這台機器。變更後請重新整理播放頁。",
+    choices: ["browser", "hy-mt3"],
+  },
+  speakerLabels: {
+    name: "推測說話者標籤",
+    description: "同一支影片出現多位說話者時，在字幕標上推測的說話者編號。標籤是推測，不是身分確認。",
   },
   // openInHolodexContextMenu: {
   //   name: "Holodex Context Menu",

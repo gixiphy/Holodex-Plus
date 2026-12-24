@@ -17,13 +17,12 @@ function languageCode(language: string) {
   return language;
 }
 
-export async function detectSource(text: string, previous: string, voice: boolean) {
+export async function detectSource(text: string, previous: string, voice: boolean, limitVoice = true) {
   if (!/\p{L}/u.test(text)) return "";
   const script = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? "ja"
     : /\p{Script=Hangul}/u.test(text) ? "ko" : "";
-  // shortcut: LiveCaption's SenseVoice only outputs Chinese, English, Japanese and Korean,
-  // revisit when the backend uses a model with more languages.
-  if (voice && (script || !/\p{Script=Han}/u.test(text))) return script || "en";
+  // SenseVoice only outputs Chinese, English, Japanese and Korean. Whisper is not limited this way.
+  if (voice && limitVoice && (script || !/\p{Script=Han}/u.test(text))) return script || "en";
   const { languages, isReliable } = await chrome.i18n.detectLanguage(text);
   const best = languages[0]?.language;
   if (isReliable === false) {
@@ -75,9 +74,16 @@ export class BuiltInTranslator {
   private readonly downloads = new Map<string, number>();
   private readonly stalled = new Set<string>();
 
-  constructor(private readonly targetLanguage: string) {}
+  constructor(
+    private readonly targetLanguage: string,
+    private readonly local?: {
+      availability(sourceLanguage: string): Promise<string>;
+      create(options: CreateOptions): Promise<Translator>;
+    },
+  ) {}
 
   async availability(sourceLanguage: string): Promise<string> {
+    if (this.local) return this.local.availability(sourceLanguage);
     if (!browser.Translator) return "unavailable";
     try {
       return await browser.Translator.availability({
@@ -162,7 +168,9 @@ export class BuiltInTranslator {
       }
       this.stalled.delete(sourceLanguage);
       if (state !== "available") report(0);
-      const load = () => Promise.race([timeout, browser.Translator!.create({
+      const load = () => Promise.race([timeout, (this.local ?? {
+        create: (options: CreateOptions) => browser.Translator!.create(options),
+      }).create({
         ...pair,
         signal: controller.signal,
         monitor: (target) => target.addEventListener("downloadprogress", (event) => {
