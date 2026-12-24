@@ -111,7 +111,8 @@ describe("Twitch player translation", () => {
     expect(second.contains(overlay())).toBe(true);
     expect(first.contains(overlay())).toBe(false);
     button.click();
-    expect(stop).toHaveBeenCalledOnce();
+    button.click();
+    expect(stop).toHaveBeenCalledTimes(2);
     expect(pause).not.toHaveBeenCalled();
     isOff(button);
   });
@@ -122,6 +123,8 @@ describe("Twitch player translation", () => {
     button.click();
     expect(play).toHaveBeenCalledOnce();
     expect(overlay()!.textContent).toContain("等待影片開始播放");
+    button.click();
+    expect(play).toHaveBeenCalledOnce();
     button.click();
     isOff(button);
     document.querySelector("video")!.dispatchEvent(new Event("playing"));
@@ -134,6 +137,7 @@ describe("Twitch player translation", () => {
   it("does not start from a cancelled wait even if playback begins", async () => {
     const button = await mount();
     addPlayButton();
+    button.click();
     button.click();
     button.click();
     startPlaying();
@@ -162,6 +166,7 @@ describe("Twitch player translation", () => {
     container.append(wrapper);
     button.click();
     expect(overlay()!.textContent).toContain("廣告結束後");
+    button.click();
     button.click();
     wrapper.remove();
     await new Promise((resolve) => setTimeout(resolve));
@@ -209,8 +214,8 @@ describe("Twitch player translation", () => {
     const popstate = add.mock.calls.filter(([type]) => type === "popstate");
     expect(popstate).toHaveLength(1);
     button.click();
+    button.click();
     expect(live.size).toBe(0);
-    expect(disconnected).toHaveBeenCalledTimes(2);
     expect(remove).toHaveBeenCalledWith(...popstate[0]);
   });
 

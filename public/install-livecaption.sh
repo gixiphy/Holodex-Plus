@@ -21,8 +21,73 @@ uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python download_models.py
 if [[ $(uname -m) == arm64 ]]; then
   uv pip install --python .venv/bin/python --only-binary=:all: 'pywhispercpp==1.5.1' ||     echo 'Whisper 元件安裝失敗，SenseVoice 仍可使用。Whisper 會顯示不可用。' >&2
+  if .venv/bin/python - <<'PY'
+import subprocess
+from pathlib import Path
+marked = False
+for path in Path(".venv").rglob("*"):
+    if not path.is_file():
+        continue
+    text = path.as_posix()
+    whisper_lib = path.name.startswith("_pywhispercpp") and path.suffix == ".so"
+    bundled = "/pywhispercpp/.dylibs/" in text
+    if not (whisper_lib or bundled):
+        continue
+    probe = subprocess.run(["xattr", "-p", "com.apple.quarantine", str(path)], capture_output=True)
+    if probe.returncode == 0:
+        marked = True
+        break
+raise SystemExit(0 if marked else 1)
+PY
+  then
+    uv pip install --python .venv/bin/python --only-binary=:all: --reinstall-package pywhispercpp 'pywhispercpp==1.5.1' ||       echo 'Whisper 元件重裝失敗，SenseVoice 仍可使用。' >&2
+  fi
 fi
 mkdir -p models
+
+# LLAMA_INSTALL
+install_llama_runtime() {
+  local version major minor url sha tmp archive
+  [[ $(uname -m) == arm64 ]] || return 0
+  version=$(sw_vers -productVersion 2>/dev/null || echo 0)
+  major=${version%%.*}
+  minor=${version#*.}
+  minor=${minor%%.*}
+  [[ $major =~ ^[0-9]+$ && $minor =~ ^[0-9]+$ ]] || return 0
+  if (( major < 13 || (major == 13 && minor < 3) )); then
+    return 0
+  fi
+  url=${HOLODEX_LLAMA_URL:-https://github.com/ggml-org/llama.cpp/releases/download/b13680/llama-b13680-bin-macos-arm64.tar.gz}
+  sha=${HOLODEX_LLAMA_SHA:-411d4a393b41435ed06ebd70cedd5325953700a4e9e55382c94aa5291d52689e}
+  tmp=$(mktemp -d)
+  archive="$tmp/llama.tar.gz"
+  if ! curl -fsSL --retry 2 "$url" -o "$archive"; then
+    echo 'llama.cpp 下載失敗，離線翻譯會顯示不可用。請稍後重跑安裝指令。' >&2
+    rm -rf "$tmp"
+    return 0
+  fi
+  if ! printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c - >/dev/null; then
+    echo 'llama.cpp 核對失敗，已保留原有元件。請重跑安裝指令。' >&2
+    rm -rf "$tmp"
+    return 0
+  fi
+  mkdir -p "$tmp/out"
+  if ! tar -xzf "$archive" -C "$tmp/out"; then
+    echo 'llama.cpp 解壓失敗，已保留原有元件。' >&2
+    rm -rf "$tmp"
+    return 0
+  fi
+  rm -rf models/llama
+  mv "$tmp/out" models/llama
+  local binary
+  binary=$(find models/llama -name llama-server -type f | head -n 1)
+  if [[ -n $binary ]]; then chmod 700 "$binary"; fi
+  rm -rf "$tmp"
+}
+if [[ ${HOLODEX_INSTALL_LIB:-} != 1 ]]; then
+  install_llama_runtime
+fi
+# LLAMA_INSTALL_END
 
 cat > launch <<'SH'
 #!/bin/sh
@@ -95,6 +160,8 @@ Generated into the LiveCaption install directory. Transcripts are never printed.
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import ctypes.util
 import hashlib
 import json
 import os
@@ -173,14 +240,8 @@ CATALOG = {
     "hy-mt3": {
         "label": "Hy-MT3 1.8B",
         "license": "Apache-2.0",
-        "bytes": 1348432160 + 17906441,
+        "bytes": 1348432160,
         "files": [
-            {
-                "name": "llama-b13680-bin-macos-arm64.tar.gz",
-                "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13680/llama-b13680-bin-macos-arm64.tar.gz",
-                "sha256": "411d4a393b41435ed06ebd70cedd5325953700a4e9e55382c94aa5291d52689e",
-                "bytes": 17906441,
-            },
             {
                 "name": "Hy-MT3-1.8B-Q4_K_M.gguf",
                 "url": "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf",
@@ -220,7 +281,66 @@ hooks = {
     "translate": None,
     "download": None,
     "platform": None,
+    "whisper_files": None,
+    "prepare_exec": None,
+    "quarantine": None,
 }
+
+PREPARE_ITEMS = ("hy-mt3", "whisper-small", "whisper-turbo")
+checks: dict[str, dict] = {}
+prepare_tasks: dict[str, asyncio.Task] = {}
+RERUN = "請重跑安裝指令"
+
+
+def _quarantine_marked(path: Path) -> bool:
+    if hooks["quarantine"] is not None:
+        marked = hooks["quarantine"]
+        return str(path) in marked or path in marked
+    if sys.platform != "darwin" or not path.exists():
+        return False
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    getter = libc.getxattr
+    getter.argtypes = [
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p,
+        ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int,
+    ]
+    getter.restype = ctypes.c_ssize_t
+    size = getter(str(path).encode(), b"com.apple.quarantine", None, 0, 0, 0)
+    return size >= 0
+
+
+def whisper_component_files() -> list[Path]:
+    if hooks["whisper_files"] is not None:
+        return [Path(path) for path in hooks["whisper_files"]]
+    found: list[Path] = []
+    roots = [Path(sys.prefix), BASE / ".venv"]
+    seen = set()
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file() or path in seen:
+                continue
+            text = path.as_posix()
+            if (path.name.startswith("_pywhispercpp") and path.suffix == ".so") or "/pywhispercpp/.dylibs/" in text:
+                seen.add(path)
+                found.append(path)
+    return found
+
+
+def component_files(item: str) -> list[Path]:
+    if item == "hy-mt3":
+        root = MODELS / "llama"
+        if not root.exists():
+            return []
+        return [path for path in root.rglob("*") if path.is_file()]
+    if item in ("whisper-small", "whisper-turbo"):
+        return whisper_component_files()
+    return []
+
+
+def quarantined(item: str) -> bool:
+    return any(_quarantine_marked(path) for path in component_files(item))
 
 
 def _main():
@@ -271,6 +391,10 @@ def unavailable_reason(item: str) -> str | None:
         return "需要 macOS 13.3 或更新版本"
     if item in ("whisper-small", "whisper-turbo") and not info["whisper"]:
         return "Whisper 元件未安裝，請重跑安裝指令"
+    if item == "hy-mt3" and not llama_binary().is_file():
+        return "缺少 llama.cpp 元件，" + RERUN
+    if item in PREPARE_ITEMS and quarantined(item):
+        return "元件被系統標記，" + RERUN
     need = CATALOG[item]["bytes"]
     try:
         free = shutil.disk_usage(BASE).free
@@ -327,14 +451,17 @@ def model_status():
             state, extra = "ready", {}
         else:
             state, extra = "missing", {"bytes": meta["bytes"]}
-        items.append({
+        row = {
             "id": key,
             "label": meta["label"],
             "license": meta["license"],
             "bytes": meta["bytes"],
             "state": state,
             **extra,
-        })
+        }
+        if key in checks:
+            row["check"] = checks[key]
+        items.append(row)
     device = whisper_device_label()
     return {"event": "models", "items": items, "whisperDevice": device}
 
@@ -553,6 +680,7 @@ async def voice_socket(scope, receive, send):
     speakers_held = False
     try:
         if model.startswith("whisper"):
+            await ensure_prepared(model)
             whisper_held = await acquire_whisper(model)
         if speakers == "1":
             await acquire_speakers()
@@ -1010,6 +1138,7 @@ async def ensure_llama(ws: Ws | None = None):
         raise RuntimeError(reason)
     if not item_ready("hy-mt3"):
         raise RuntimeError("請先在設定頁下載離線翻譯模型")
+    await ensure_prepared("hy-mt3")
     if llama["ready"] and llama["proc"] and llama["proc"].poll() is None:
         return
     if llama["ready"] is None:
@@ -1153,6 +1282,12 @@ async def models_socket(scope, receive, send):
                 payload = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            prepared = payload.get("prepare")
+            if prepared is not None:
+                result = await prepare_item(str(prepared))
+                await ws.json({"event": "prepare", "id": str(prepared), **result})
+                await ws.json(model_status())
+                continue
             item = payload.get("download")
             if item in CATALOG:
                 task = asyncio.create_task(download_item(item))
@@ -1255,18 +1390,67 @@ async def fetch_file(item: str, meta: dict, index: int, total: int):
     partial.replace(dest)
 
 
-def unpack_item(item: str):
+def run_prepare(item: str) -> None:
+    if hooks["prepare_exec"] is not None:
+        hooks["prepare_exec"](item)
+        return
     if item == "hy-mt3":
-        archive = MODELS / "llama-b13680-bin-macos-arm64.tar.gz"
-        target = MODELS / "llama"
-        if target.exists():
-            shutil.rmtree(target)
-        target.mkdir(parents=True)
-        with tarfile.open(archive, "r:gz") as tar:
-            tar.extractall(target)
-        binary = llama_binary()
-        if binary.is_file():
-            binary.chmod(0o700)
+        command = [str(llama_binary()), "--version"]
+    else:
+        command = [sys.executable, "-c", "import _pywhispercpp"]
+    completed = subprocess.run(
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError("prepare failed")
+
+
+async def prepare_item(item: str) -> dict:
+    if item not in PREPARE_ITEMS:
+        return {"ok": False, "reason": "不支援的引擎"}
+    current = prepare_tasks.get(item)
+    if current is not None:
+        return await current
+    task = asyncio.create_task(_prepare_item(item))
+    prepare_tasks[item] = task
+    try:
+        return await task
+    finally:
+        if prepare_tasks.get(item) is task:
+            prepare_tasks.pop(item, None)
+
+
+async def _prepare_item(item: str) -> dict:
+    checks[item] = {"state": "checking"}
+    reason = unavailable_reason(item)
+    if reason:
+        checks[item] = {"state": "failed", "reason": reason}
+        return {"ok": False, "reason": reason}
+    try:
+        await asyncio.wait_for(asyncio.to_thread(run_prepare, item), 60)
+    except Exception:
+        reason = "元件檢查失敗，" + RERUN
+        checks[item] = {"state": "failed", "reason": reason}
+        return {"ok": False, "reason": reason}
+    if quarantined(item):
+        reason = "元件被系統標記，" + RERUN
+        checks[item] = {"state": "failed", "reason": reason}
+        return {"ok": False, "reason": reason}
+    checks[item] = {"state": "ready"}
+    return {"ok": True}
+
+
+async def ensure_prepared(item: str):
+    reason = unavailable_reason(item)
+    if reason:
+        raise RuntimeError(reason)
+    if checks.get(item, {}).get("state") != "ready":
+        result = await prepare_item(item)
+        if not result.get("ok"):
+            raise RuntimeError(result.get("reason") or ("元件檢查失敗，" + RERUN))
+
+
+def unpack_item(item: str):
     if item == "speakers":
         archive = MODELS / "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"
         with tarfile.open(archive, "r:bz2") as tar:
@@ -1292,4 +1476,4 @@ temp = path.with_suffix(".tmp")
 temp.write_text(json.dumps(manifest, indent=2))
 temp.replace(path)
 PY
-echo 'LiveCaption 安裝完成。回到影片，按播放器翻譯鍵即可啟動。已安裝的使用者需重跑本指令，才能使用 Whisper、離線翻譯與多人聲。'
+echo 'LiveCaption 安裝完成。請重新整理播放頁和設定頁後再試。回到影片，按播放器翻譯鍵即可啟動。已安裝的使用者需重跑本指令，才能使用 Whisper、離線翻譯與多人聲。'

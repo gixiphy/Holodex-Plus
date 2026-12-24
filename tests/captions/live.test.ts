@@ -172,7 +172,8 @@ describe("automatic caption translation", () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain("譯文 ja こんにちは"));
     expect(button.hidden).toBe(true);
     toggle.click();
-    expect(stop).toHaveBeenCalledOnce();
+    toggle.click();
+    expect(stop).toHaveBeenCalledTimes(2);
     expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
   });
 
@@ -192,6 +193,8 @@ describe("automatic caption translation", () => {
     toggle.click();
     expect(play).toHaveBeenCalledOnce();
     toggle.click();
+    expect(play).toHaveBeenCalledOnce();
+    toggle.click();
     expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
     video.dispatchEvent(new Event("playing"));
     expect(captureVoice).not.toHaveBeenCalled();
@@ -205,7 +208,8 @@ describe("automatic caption translation", () => {
     expect(toggle.parentElement).toBe(top.querySelector(".player-controls-top-right"));
     expect(document.querySelectorAll(".hdx-translate-button")).toHaveLength(1);
     toggle.click();
-    expect(stop).toHaveBeenCalledOnce();
+    toggle.click();
+    expect(stop).toHaveBeenCalledTimes(2);
   });
 
   it("follows the detached Holodex toolbar and toggles voice on its live video", async () => {
@@ -230,7 +234,8 @@ describe("automatic caption translation", () => {
     await vi.waitFor(() => expect(bar.firstElementChild).toBe(toggle));
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     toggle.click();
-    expect(stop).toHaveBeenCalledOnce();
+    toggle.click();
+    expect(stop).toHaveBeenCalledTimes(2);
     expect(document.querySelector("#hdx-bilingual-caption")).toBeNull();
   });
 
@@ -244,6 +249,10 @@ describe("automatic caption translation", () => {
       </div></div>`;
     const cc = document.querySelector("button")!;
     cc.onclick = () => cc.setAttribute("aria-pressed", String(cc.getAttribute("aria-pressed") !== "true"));
+    const install = playerControls.installTranslationButton;
+    vi.spyOn(playerControls, "installTranslationButton").mockImplementation((doc, toggle) =>
+      install(doc, (player) => toggle(player, true)));
+    vi.mocked(captureVoice).mockReturnValue(vi.fn());
     dispose = await startBilingualCaptions();
     const toggle = document.querySelector<HTMLButtonElement>(".hdx-translate-button")!;
     toggle.click();
@@ -252,12 +261,16 @@ describe("automatic caption translation", () => {
     expect(captureVoice).not.toHaveBeenCalled();
     toggle.click();
     expect(cc.getAttribute("aria-pressed")).toBe("false");
+    expect(captureVoice).toHaveBeenCalledOnce();
+    toggle.click();
+    expect(cc.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("allows cancelling during preroll and tears down the player on navigation", async () => {
     const { toggle, stop } = await mountLivePlayer();
     const player = document.getElementById("movie_player")!;
     player.classList.add("ad-showing");
+    toggle.click();
     toggle.click();
     toggle.click();
     player.classList.remove("ad-showing");
@@ -291,6 +304,8 @@ describe("automatic caption translation", () => {
     button.click();
     expect(cc.getAttribute("aria-pressed")).toBe("true");
     await vi.waitFor(() => expect(document.querySelector("#movie_player [data-role=translated]")?.textContent).toBe("譯文 ja こんにちは"));
+    button.click();
+    button.click();
     button.click();
     expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
     expect(cc.getAttribute("aria-pressed")).toBe("false");
@@ -331,7 +346,8 @@ describe("automatic caption translation", () => {
     const output = document.querySelector('[data-role="translated"]')!;
     expect(output.textContent).toBe("譯文 ja 新しい");
     toggle.click();
-    expect(stop).toHaveBeenCalledOnce();
+    toggle.click();
+    expect(stop).toHaveBeenCalledTimes(2);
     cc.textContent = "ja 次の字幕";
     expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
   });
@@ -455,7 +471,8 @@ describe("automatic caption translation", () => {
     await vi.advanceTimersByTimeAsync(0);
     toggle.click();
     toggle.click();
-    vi.mocked(captureVoice).mock.calls[1][1]("ja は2");
+    toggle.click();
+    vi.mocked(captureVoice).mock.calls.at(-1)![1]("ja は2");
     finish("前次");
     await Promise.resolve();
     await Promise.resolve();

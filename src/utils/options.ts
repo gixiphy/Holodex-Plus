@@ -11,7 +11,6 @@ const schema = {
   captionTargetLanguage: "zh-Hant",
   voiceModel: "sensevoice",
   translationModel: "browser",
-  speakerLabels: false,
   // openInHolodexContextMenu: false,
 };
 type Schema = typeof schema;
@@ -56,10 +55,6 @@ const descriptions: Partial<Record<keyof Schema, Description>> = {
     name: "翻譯模型",
     description: "預設使用瀏覽器內建翻譯。Hy-MT3 只在你明確選擇後使用，譯文留在這台機器。變更後請重新整理播放頁。",
     choices: ["browser", "hy-mt3"],
-  },
-  speakerLabels: {
-    name: "推測說話者標籤",
-    description: "同一支影片出現多位說話者時，在字幕標上推測的說話者編號。標籤是推測，不是身分確認。",
   },
   // openInHolodexContextMenu: {
   //   name: "Holodex Context Menu",

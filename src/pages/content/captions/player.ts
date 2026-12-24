@@ -1,19 +1,23 @@
 export const TWITCH_PLAYER = ".video-player__container";
 
+export type TranslateMode = "off" | "translate" | "speakers";
+
 export function previewPlayButton(doc: Document) {
   return doc.querySelector<HTMLButtonElement>(
     "#player-controls .ytmCuedOverlayHost:not(.ytmCuedOverlayHidden) .ytmCuedOverlayPlayButton",
   );
 }
 
+const LABELS: Record<TranslateMode, string> = {
+  off: "開啟翻譯",
+  translate: "翻譯中，按一下切換為多人聲",
+  speakers: "多人聲翻譯中，按一下關閉",
+};
+
 export function installTranslationButton(doc: Document, toggle: (player: HTMLElement, trusted: boolean) => void) {
   const button = doc.createElement("button");
   button.type = "button";
   button.style.cssText = "display:inline-flex;align-items:center;justify-content:center;vertical-align:top";
-  button.innerHTML = `<svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"
-    fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3 6h12M9 3v3m4 0C12 11 8 15 3 17m2-8c1 3 3 5 6 6m1 6 4.5-11L21 21m-7.5-3h6"/>
-  </svg>`;
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     // The embedded player renders its toolbar outside #movie_player.
@@ -22,12 +26,22 @@ export function installTranslationButton(doc: Document, toggle: (player: HTMLEle
     if (player) toggle(player, event.isTrusted);
   });
 
-  function setActive(active: boolean) {
-    button.title = active ? "關閉翻譯" : "開啟雙語翻譯";
+  function setMode(mode: TranslateMode) {
+    button.title = LABELS[mode];
     button.setAttribute("aria-label", button.title);
-    button.setAttribute("aria-pressed", String(active));
-    button.style.color = active ? "#8be9fd" : "#fff";
-    button.style.boxShadow = active ? "inset 0 -3px #8be9fd" : "";
+    button.setAttribute("aria-pressed", String(mode !== "off"));
+    button.dataset.mode = mode;
+    button.style.color = mode === "off" ? "#fff" : "#8be9fd";
+    button.style.boxShadow = mode === "off" ? "" : "inset 0 -3px #8be9fd";
+    const person = mode === "speakers"
+      ? `<circle cx="18.2" cy="7.2" r="2.1" fill="currentColor" stroke="none"/>
+         <path d="M15.2 13.2c.5-1.6 1.6-2.4 3-2.4s2.5.8 3 2.4"/>`
+      : "";
+    button.innerHTML = `<svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"
+      fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 6h12M9 3v3m4 0C12 11 8 15 3 17m2-8c1 3 3 5 6 6m1 6 4.5-11L21 21m-7.5-3h6"/>
+      ${person}
+    </svg>`;
   }
 
   function mount() {
@@ -55,12 +69,15 @@ export function installTranslationButton(doc: Document, toggle: (player: HTMLEle
     controls.prepend(button);
   }
 
-  setActive(false);
+  setMode("off");
   mount();
   const observer = new MutationObserver(mount);
   observer.observe(doc, { childList: true, subtree: true });
   return {
-    setActive,
+    setMode,
+    setActive(active: boolean) {
+      setMode(active ? "translate" : "off");
+    },
     dispose() {
       observer.disconnect();
       button.remove();

@@ -89,9 +89,14 @@ document.addEventListener("DOMContentLoaded", async () => {
         browser: "瀏覽器內建（預設）",
         "hy-mt3": "Hy-MT3 1.8B",
       };
-      select.addEventListener("change", () =>
-        Options.set(option, select.value as never),
-      );
+      select.addEventListener("change", () => {
+        void Options.set(option, select.value as never).then(() => {
+          if ((option === "translationModel" && select.value === "hy-mt3")
+            || (option === "voiceModel" && (select.value === "whisper-small" || select.value === "whisper-turbo"))) {
+            queuePrepare(select.value);
+          }
+        });
+      });
       for (const item of Array.from(select.options)) {
         if (labels[item.value]) item.textContent = labels[item.value];
       }
@@ -144,10 +149,53 @@ document.addEventListener("DOMContentLoaded", async () => {
   const models = document.querySelector<HTMLDetailsElement>("#local-models");
   const status = document.getElementById("local-models-status");
   let modelPort: ReturnType<typeof chrome.runtime.connect> | undefined;
+  let sawModels = false;
+  const pendingPrepare = new Set<string>();
+  const prepareTimers = new Map<string, number>();
+
+  function rerunHint() {
+    return "請重跑安裝指令，並重新整理播放頁和設定頁後再試。";
+  }
+
+  function armPrepareTimeout(id: string) {
+    window.clearTimeout(prepareTimers.get(id));
+    prepareTimers.set(id, window.setTimeout(() => {
+      if (!status) return;
+      const note = document.createElement("p");
+      note.dataset.prepare = id;
+      note.textContent = rerunHint();
+      status.appendChild(note);
+    }, 5000));
+  }
+
+  function sendPrepare(id: string) {
+    if (!modelPort) {
+      pendingPrepare.add(id);
+      return;
+    }
+    modelPort.postMessage({ prepare: id });
+    armPrepareTimeout(id);
+  }
+
+  function queuePrepare(id: string) {
+    if (!models) return;
+    pendingPrepare.add(id);
+    if (!models.open) {
+      models.open = true;
+      models.dispatchEvent(new Event("toggle"));
+      return;
+    }
+    if (sawModels) {
+      pendingPrepare.delete(id);
+      sendPrepare(id);
+    }
+  }
+
   models?.addEventListener("toggle", () => {
     if (!models.open) {
       modelPort?.disconnect();
       modelPort = undefined;
+      sawModels = false;
       return;
     }
     if (!status || modelPort) return;
@@ -163,6 +211,11 @@ document.addEventListener("DOMContentLoaded", async () => {
         status.textContent = message.reason;
         return;
       }
+      if (message?.event === "prepare") {
+        window.clearTimeout(prepareTimers.get(message.id));
+        prepareTimers.delete(message.id);
+        return;
+      }
       if (message?.event !== "models" || !Array.isArray(message.items)) return;
       status.replaceChildren();
       if (message.whisperDevice) {
@@ -176,13 +229,18 @@ document.addEventListener("DOMContentLoaded", async () => {
         const title = document.createElement("p");
         title.textContent = `${item.label}（${item.license}，${Math.round(item.bytes / 1e6)} MB）`;
         const state = document.createElement("p");
-        state.textContent = item.state === "ready" ? "已下載"
+        const check = item.check;
+        const checkFailed = check?.state === "failed";
+        state.textContent = check?.state === "checking" ? "正在檢查系統是否允許執行…"
+          : check?.state === "ready" ? "元件可用"
+          : checkFailed ? check.reason
+          : item.state === "ready" ? "已下載"
           : item.state === "downloading" ? `下載中 ${item.percent ?? 0}%`
           : item.state === "unavailable" ? `不可用：${item.reason}`
           : item.state === "failed" ? item.reason
           : `未下載，約 ${Math.round(item.bytes / 1e6)} MB`;
         row.append(title, state);
-        if (item.state === "missing" || item.state === "failed" || item.state === "unavailable") {
+        if (!checkFailed && (item.state === "missing" || item.state === "failed" || item.state === "unavailable")) {
           const button = document.createElement("button");
           button.type = "button";
           button.className = "rounded bg-pink-600 px-3 py-1";
@@ -193,9 +251,24 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
         status.appendChild(row);
       }
+      if (!sawModels) {
+        sawModels = true;
+        const queued = [...pendingPrepare];
+        pendingPrepare.clear();
+        if (queued.length) {
+          for (const id of queued) sendPrepare(id);
+        } else {
+          void Promise.all([Options.get("voiceModel"), Options.get("translationModel")]).then(([voice, translation]) => {
+            if (!sawModels) return;
+            if (voice === "whisper-small" || voice === "whisper-turbo") sendPrepare(voice);
+            if (translation === "hy-mt3") sendPrepare("hy-mt3");
+          });
+        }
+      }
     });
     modelPort.onDisconnect.addListener(() => {
       modelPort = undefined;
+      sawModels = false;
       if (models.open && status && !status.childElementCount) status.textContent = "無法連線本機後端，請重跑安裝指令。";
     });
   });

@@ -639,6 +639,225 @@ class LocalModelsTest(unittest.TestCase):
             self.assertEqual(self.models.whisper_device_label(), "未確認")
             self.assertNotEqual(self.models.whisper_device_label(), "Metal")
 
+    def arm64(self):
+        self.models.hooks["platform"] = {
+            "system": "Darwin", "machine": "arm64", "macos": (14, 0), "whisper": True,
+        }
+
+    def place_llama(self):
+        binary = self.models.MODELS / "llama" / "bin" / "llama-server"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("llama")
+        (self.models.MODELS / "Hy-MT3-1.8B-Q4_K_M.gguf").write_bytes(b"gguf")
+        return binary
+
+    def test_quarantined_llama_is_not_started(self):
+        binary = self.place_llama()
+        self.arm64()
+        self.models.hooks["quarantine"] = {str(binary)}
+        started = []
+
+        def boom(*_args, **_kwargs):
+            started.append(True)
+            raise AssertionError("started")
+
+        with mock.patch.object(self.models.subprocess, "Popen", boom):
+            for _ in range(20):
+                with self.assertRaises(RuntimeError) as caught:
+                    asyncio.run(self.models.ensure_llama())
+                self.assertIn("請重跑安裝指令", str(caught.exception))
+        self.assertEqual(started, [])
+
+    def test_quarantined_whisper_is_not_loaded(self):
+        library = self.dir / "_pywhispercpp.so"
+        library.write_text("whisper")
+        self.arm64()
+        self.models.hooks["whisper_files"] = [library]
+        self.models.hooks["quarantine"] = {str(library)}
+        (self.models.MODELS / "ggml-small-q5_1.bin").write_bytes(b"model")
+        reason = self.models.voice_unavailable("whisper-small", False)
+        self.assertIn("請重跑安裝指令", reason)
+        loaded = []
+        self.models.hooks["whisper_factory"] = lambda _name: loaded.append(True)
+        self.assertEqual(loaded, [])
+
+    def test_prepare_success_failure_timeout_and_unknown_engine(self):
+        self.place_llama()
+        self.arm64()
+        calls = []
+
+        def ok(item):
+            calls.append(item)
+
+        self.models.hooks["prepare_exec"] = ok
+        self.assertEqual(asyncio.run(self.models.prepare_item("hy-mt3")), {"ok": True})
+        self.models.checks.clear()
+
+        def bad(_item):
+            calls.append("bad")
+            raise RuntimeError("no")
+
+        self.models.hooks["prepare_exec"] = bad
+        failed = asyncio.run(self.models.prepare_item("hy-mt3"))
+        self.assertFalse(failed["ok"])
+        self.assertIn("請重跑安裝指令", failed["reason"])
+        self.models.checks.clear()
+
+        def slow(_item):
+            time.sleep(0.2)
+
+        self.models.hooks["prepare_exec"] = slow
+        def timeout(_item):
+            raise TimeoutError("slow")
+
+        self.models.hooks["prepare_exec"] = timeout
+        timed = asyncio.run(self.models.prepare_item("hy-mt3"))
+        self.assertFalse(timed["ok"])
+        unknown = asyncio.run(self.models.prepare_item("sensevoice"))
+        self.assertFalse(unknown["ok"])
+
+        running = []
+
+        def counted(item):
+            running.append(item)
+            time.sleep(0.05)
+
+        self.models.hooks["prepare_exec"] = counted
+        self.models.checks.clear()
+
+        async def twice():
+            return await asyncio.gather(
+                self.models.prepare_item("hy-mt3"),
+                self.models.prepare_item("hy-mt3"),
+            )
+
+        results = asyncio.run(twice())
+        self.assertEqual(results, [{"ok": True}, {"ok": True}])
+        self.assertEqual(running, ["hy-mt3"])
+
+    def test_models_socket_without_prepare_starts_no_check(self):
+        started = []
+        self.models.hooks["prepare_exec"] = lambda item: started.append(item)
+
+        async def run():
+            incoming = asyncio.Queue()
+            outgoing = []
+
+            async def send(message):
+                outgoing.append(message)
+
+            task = asyncio.create_task(self.models.handle(
+                {"type": "websocket", "path": "/holodex/models", "query_string": b""},
+                incoming.get,
+                send,
+            ))
+            await incoming.put({"type": "websocket.connect"})
+            await asyncio.sleep(0.05)
+            await incoming.put({"type": "websocket.disconnect"})
+            await task
+
+        asyncio.run(run())
+        self.assertEqual(started, [])
+
+    def test_models_socket_replies_to_each_prepare(self):
+        self.place_llama()
+        self.arm64()
+        self.models.hooks["prepare_exec"] = lambda _item: None
+
+        async def run():
+            incoming = asyncio.Queue()
+            outgoing = []
+
+            async def send(message):
+                outgoing.append(message)
+
+            task = asyncio.create_task(self.models.handle(
+                {"type": "websocket", "path": "/holodex/models", "query_string": b""},
+                incoming.get,
+                send,
+            ))
+            await incoming.put({"type": "websocket.connect"})
+            await asyncio.sleep(0.05)
+            await incoming.put({"type": "websocket.receive", "text": '{"prepare":"hy-mt3"}'})
+            await asyncio.sleep(0.05)
+            await incoming.put({"type": "websocket.receive", "text": '{"prepare":"hy-mt3"}'})
+            await asyncio.sleep(0.05)
+            await incoming.put({"type": "websocket.disconnect"})
+            await task
+            return outgoing
+
+        outgoing = asyncio.run(run())
+        replies = []
+        for message in outgoing:
+            text = message.get("text")
+            if not text:
+                continue
+            payload = json.loads(text)
+            if payload.get("event") == "prepare":
+                replies.append(payload)
+        self.assertEqual(len(replies), 2)
+        self.assertTrue(all(item.get("ok") is True and item.get("id") == "hy-mt3" for item in replies))
+
+    def test_catalog_no_longer_downloads_llama_binaries(self):
+        urls = [meta["url"] for meta in self.models.CATALOG["hy-mt3"]["files"]]
+        self.assertTrue(urls)
+        self.assertFalse(any("llama" in url for url in urls))
+        self.assertEqual(self.models.CATALOG["hy-mt3"]["bytes"], 1348432160)
+
+    def test_installer_keeps_old_llama_when_checksum_fails_and_replaces_when_it_matches(self):
+        source = INSTALLER.split("# LLAMA_INSTALL\n", 1)[1].split("# LLAMA_INSTALL_END", 1)[0]
+        work = self.dir / "install"
+        (work / "models" / "llama").mkdir(parents=True)
+        (work / "models" / "llama" / "old").write_text("old")
+        (work / "models" / "Hy-MT3-1.8B-Q4_K_M.gguf").write_bytes(b"keep")
+        archive = work / "good.tar.gz"
+        payload = work / "payload"
+        (payload / "bin").mkdir(parents=True)
+        (payload / "bin" / "llama-server").write_text("new")
+        subprocess.run(["tar", "-czf", str(archive), "-C", str(payload), "."], check=True)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        bad = work / "bad.sh"
+        bad.write_text(
+            "#!/bin/bash\nset -euo pipefail\n"
+            "uname() { echo arm64; }\n"
+            "sw_vers() { echo 14.0; }\n"
+            "HOLODEX_INSTALL_LIB=1\n"
+            f"curl() {{ cp '{archive}' \"${{@: -1}}\"; }}\n"
+            + source
+            + "\nHOLODEX_LLAMA_SHA=" + ("0" * 64) + " install_llama_runtime\n"
+        )
+        subprocess.run(["bash", str(bad)], cwd=work, check=True)
+        self.assertEqual((work / "models" / "llama" / "old").read_text(), "old")
+        good = work / "good.sh"
+        good.write_text(
+            "#!/bin/bash\nset -euo pipefail\n"
+            "uname() { echo arm64; }\n"
+            "sw_vers() { echo 14.0; }\n"
+            "HOLODEX_INSTALL_LIB=1\n"
+            f"curl() {{ cp '{archive}' \"${{@: -1}}\"; }}\n"
+            + source
+            + f"\nHOLODEX_LLAMA_SHA={digest} install_llama_runtime\n"
+        )
+        subprocess.run(["bash", str(good)], cwd=work, check=True)
+        self.assertTrue((work / "models" / "llama" / "bin" / "llama-server").is_file())
+        self.assertEqual((work / "models" / "Hy-MT3-1.8B-Q4_K_M.gguf").read_bytes(), b"keep")
+
+    def test_installer_and_backend_do_not_strip_quarantine_or_disable_protection(self):
+        text = INSTALLER + extract("LOCALPY", "LOCALPY")
+        for banned in ("xattr -d", "xattr -c", "spctl", "sudo"):
+            self.assertNotIn(banned, text)
+        marked = self.dir / "marked.txt"
+        marked.write_text("keep")
+        subprocess.run(["xattr", "-w", "com.apple.quarantine", "0081;00000000;test;", str(marked)], check=True)
+        self.place_llama()
+        self.arm64()
+        self.models.hooks["prepare_exec"] = lambda _item: None
+        before = subprocess.run(["xattr", "-p", "com.apple.quarantine", str(marked)], capture_output=True, text=True)
+        asyncio.run(self.models.prepare_item("hy-mt3"))
+        after = subprocess.run(["xattr", "-p", "com.apple.quarantine", str(marked)], capture_output=True, text=True)
+        self.assertEqual(before.stdout, after.stdout)
+        self.assertTrue(self.models._quarantine_marked(marked))
+
 
 if __name__ == "__main__":
     unittest.main()

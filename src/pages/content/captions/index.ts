@@ -8,7 +8,7 @@ import {
 } from "./contracts";
 import { observeCaptionText } from "./observer";
 import { createCaptionOverlay, type CaptionOverlay } from "./overlay";
-import { installTranslationButton, previewPlayButton, TWITCH_PLAYER } from "./player";
+import { installTranslationButton, previewPlayButton, TWITCH_PLAYER, type TranslateMode } from "./player";
 import { localTranslator } from "./local-translator";
 import { BuiltInTranslator, detectSource } from "./translator";
 import type { VoiceChoice } from "./voice";
@@ -20,11 +20,20 @@ function allowed(value: unknown, choices: Set<string>, fallback: string) {
   return typeof value === "string" && choices.has(value) ? value : fallback;
 }
 
+const SPEAKER_MARKS = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧"];
+
+function shortSpeaker(speaker: string) {
+  return speaker.split("、").map((part) => {
+    const index = Number(part) - 1;
+    return SPEAKER_MARKS[index] ?? part;
+  }).join("");
+}
+
 function labelLines(text: string, speakers?: string[]) {
   if (!speakers?.some(Boolean)) return text;
   return text.split("\n").map((line, index) => {
     const speaker = speakers[index];
-    return speaker ? `推測說話者 ${speaker}：${line}` : line;
+    return speaker ? `${shortSpeaker(speaker)} ${line}` : line;
   }).join("\n");
 }
 
@@ -33,10 +42,6 @@ function localTranslateNote(error: string) {
   if (error === "local-timeout") return "本機翻譯模型載入逾時，目前僅顯示原文。";
   if (/[\u4e00-\u9fff]/.test(error)) return error;
   return "本機翻譯模型無法使用，目前僅顯示原文。";
-}
-
-function stripForTranslation(text: string) {
-  return text.split("\n").map((line) => line.replace(/^推測說話者 [^：]+：/, "")).join("\n");
 }
 
 export async function startBilingualCaptions(win: Window = window): Promise<() => void> {
@@ -48,8 +53,6 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   const target = (await Options.get("captionTargetLanguage")) || "zh-Hant";
   const voiceModel = allowed(await Options.get("voiceModel"), VOICE_MODELS, "sensevoice");
   const translationModel = allowed(await Options.get("translationModel"), TRANSLATION_MODELS, "browser");
-  const speakerLabels = (await Options.get("speakerLabels")) === true;
-  const voiceChoice: VoiceChoice = { model: voiceModel, speakers: speakerLabels };
   const adapter = new BuiltInTranslator(target, translationModel === "hy-mt3" ? localTranslator(target) : undefined);
   const header = { channel: CAPTION_CHANNEL, version: CAPTION_VERSION };
   let overlay: CaptionOverlay | undefined;
@@ -67,6 +70,10 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   // Newest revision whose outcome is on screen. Older results must not replace it.
   let appliedRevision = 0;
   let timer: number | undefined;
+  let mode: TranslateMode = "off";
+  let waiting = false;
+  let activePlayer: HTMLElement | undefined;
+  let activeTrusted = false;
 
   const control = installTranslationButton(doc, toggle);
 
@@ -86,6 +93,13 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   }
 
   function reset() {
+    stopSession();
+    activePlayer = undefined;
+    mode = "off";
+    control.setMode("off");
+  }
+
+  function stopSession() {
     lastLanguage = "";
     canDownload = false;
     stopWatching?.();
@@ -97,7 +111,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     autoCC = undefined;
     stopVoice?.();
     stopVoice = undefined;
-    control.setActive(false);
+    waiting = false;
     display("");
     overlay?.dispose();
     overlay = undefined;
@@ -107,13 +121,16 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     if (!error) return reset();
     stopVoice?.();
     stopVoice = undefined;
-    control.setActive(false);
+    mode = "off";
+    control.setMode("off");
     display("", error);
     if (setup) {
+      const models = /多人聲/.test(error);
       overlay?.setNote(error, {
-        label: "設定 LiveCaption",
+        label: models ? "開啟設定" : "設定 LiveCaption",
         click: (event) => {
-          if (event.isTrusted) void chrome.runtime.sendMessage({ type: "voice-setup" });
+          if (!event.isTrusted) return;
+          void chrome.runtime.sendMessage({ type: models ? "local-models-setup" : "voice-setup" });
         },
       });
     }
@@ -136,12 +153,24 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   }
 
   function toggle(player: HTMLElement, trusted: boolean) {
-    if (stopVoice || stopCaptions) return reset();
+    if (mode === "speakers") return reset();
+    if (mode === "translate" && waiting && activePlayer) {
+      mode = "speakers";
+      control.setMode(mode);
+      display("", mode === "speakers" ? "開始後會使用多人聲辨識翻譯…" : "等待影片開始播放…");
+      return;
+    }
+    mode = mode === "off" ? "translate" : "speakers";
+    begin(player, trusted);
+  }
 
-    if (overlay) reset();
+  function begin(player: HTMLElement, trusted: boolean) {
+    if (overlay) stopSession();
     canDownload = trusted;
     overlay = createCaptionOverlay(player);
-    control.setActive(true);
+    control.setMode(mode);
+    activePlayer = player;
+    activeTrusted = trusted;
     const twitch = player.matches(TWITCH_PLAYER);
     if (twitch) stopWatching = watchTwitch(player);
     const play = twitch
@@ -150,13 +179,15 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     const video = player.querySelector("video");
     if (play && video?.paused && !video.readyState) {
       if (!trusted) return reset();
-      display("", "等待影片開始播放…");
+      waiting = true;
+      display("", mode === "speakers" ? "等待影片開始播放後使用多人聲辨識翻譯…" : "等待影片開始播放…");
       // The embed creates its CC and live controls separately from the playing event.
       const ready = () => {
         if (video.paused || video.readyState < 2) return;
         if (!twitch && !doc.querySelector("#player-controls .player-controls-top-right")) return;
         cancel();
         stopCaptions = undefined;
+        waiting = false;
         afterAds(player, trusted);
       };
       const observer = new MutationObserver(ready);
@@ -186,11 +217,13 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
 
   function afterAds(player: HTMLElement, trusted: boolean) {
     if (inAd(player)) {
-      display("", "廣告結束後會自動開啟翻譯…");
+      waiting = true;
+      display("", mode === "speakers" ? "廣告結束後會自動開啟多人聲辨識翻譯…" : "廣告結束後會自動開啟翻譯…");
       const observer = new MutationObserver(() => {
         if (inAd(player)) return;
         observer.disconnect();
         stopCaptions = undefined;
+        waiting = false;
         start(player, trusted);
       });
       observer.observe(player, player.matches(TWITCH_PLAYER)
@@ -203,6 +236,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   }
 
   function start(player: HTMLElement, trusted: boolean) {
+    waiting = false;
     const embedded = doc.getElementById("player-controls");
     const cc = embedded?.querySelector<HTMLButtonElement>("yt-closed-captions-toggle-button button")
       ?? player.querySelector<HTMLButtonElement>(".ytp-subtitles-button");
@@ -212,15 +246,16 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       || !!player.querySelector(".ytp-live-badge")?.getClientRects().length;
     const noCC = !cc || cc.disabled || cc.getAttribute("aria-disabled") === "true"
       || win.getComputedStyle(cc).display === "none";
-    if (live || noCC) {
+    if (mode === "speakers" || live || noCC) {
       if (!trusted) return reset();
       if (!video) return finishVoice("請先播放影片再開啟語音翻譯。");
-      display("", "正在啟動 LiveCaption…");
+      display("", mode === "speakers" ? "正在啟動多人聲辨識…" : "正在啟動 LiveCaption…");
       voiceVideo = video;
+      const voiceChoice: VoiceChoice = { model: voiceModel, speakers: mode === "speakers" };
       try {
         stopVoice = captureVoice(video, (text, extra) => {
           void translate(text, false, extra);
-        }, finishVoice, () => display("", "正在聆聽播放器聲音…"), voiceChoice);
+        }, finishVoice, () => display("", mode === "speakers" ? "正在聆聽播放器聲音…" : "正在聆聽播放器聲音…"), voiceChoice);
       } catch {
         finishVoice("無法擷取此影片的聲音，請確認影片正在播放且允許擷取。");
       }
@@ -278,8 +313,8 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   }
 
   async function translate(text: string, retry = false, extra?: { language?: string; speakers?: string[] }) {
-    const plain = retry ? lastPlain : stripForTranslation(text);
-    const speakers = !speakerLabels ? undefined : retry ? lastSpeakers : extra?.speakers;
+    const plain = retry ? lastPlain : text;
+    const speakers = mode !== "speakers" ? undefined : retry ? lastSpeakers : extra?.speakers;
     lastPlain = plain;
     lastSpeakers = speakers;
     display(labelLines(plain, speakers));
