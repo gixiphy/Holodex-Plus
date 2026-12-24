@@ -189,13 +189,29 @@ describe("Twitch player translation", () => {
   });
 
   it("stops watching the page once turned off", async () => {
-    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
-    const remove = vi.spyOn(window, "removeEventListener");
     const button = await mount();
+    // Track only this session: the button's own observer stays alive so the button can be remounted.
+    const live = new Set<MutationObserver>();
+    const { observe, disconnect } = MutationObserver.prototype;
+    vi.spyOn(MutationObserver.prototype, "observe").mockImplementation(function (this: MutationObserver, ...args) {
+      live.add(this);
+      return observe.apply(this, args);
+    });
+    const disconnected = vi.spyOn(MutationObserver.prototype, "disconnect").mockImplementation(function (this: MutationObserver) {
+      live.delete(this);
+      return disconnect.call(this);
+    });
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
     button.click();
+    // One observer watches the page, the other keeps the caption overlay placed.
+    expect(live.size).toBe(2);
+    const popstate = add.mock.calls.filter(([type]) => type === "popstate");
+    expect(popstate).toHaveLength(1);
     button.click();
-    expect(disconnect).toHaveBeenCalledOnce();
-    expect(remove).toHaveBeenCalledWith("popstate", expect.any(Function));
+    expect(live.size).toBe(0);
+    expect(disconnected).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledWith(...popstate[0]);
   });
 
   it("shows capture and backend failures and turns the button off", async () => {
