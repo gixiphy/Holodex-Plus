@@ -75,9 +75,6 @@ export function installTranslationButton(doc: Document, toggle: (player: HTMLEle
   observer.observe(doc, { childList: true, subtree: true });
   return {
     setMode,
-    setActive(active: boolean) {
-      setMode(active ? "translate" : "off");
-    },
     dispose() {
       observer.disconnect();
       button.remove();

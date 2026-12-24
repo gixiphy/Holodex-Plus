@@ -289,6 +289,7 @@ hooks = {
 PREPARE_ITEMS = ("hy-mt3", "whisper-small", "whisper-turbo")
 checks: dict[str, dict] = {}
 prepare_tasks: dict[str, asyncio.Task] = {}
+whisper_files_cache: list[Path] | None = None
 RERUN = "請重跑安裝指令"
 
 
@@ -309,23 +310,36 @@ def _quarantine_marked(path: Path) -> bool:
     return size >= 0
 
 
+def _site_packages(root: Path) -> list[Path]:
+    lib = root / "lib"
+    if not lib.is_dir():
+        return []
+    return [path for path in lib.glob("python*/site-packages") if path.is_dir()]
+
+
 def whisper_component_files() -> list[Path]:
+    global whisper_files_cache
     if hooks["whisper_files"] is not None:
         return [Path(path) for path in hooks["whisper_files"]]
+    if whisper_files_cache is not None and all(path.is_file() for path in whisper_files_cache):
+        return list(whisper_files_cache)
     found: list[Path] = []
-    roots = [Path(sys.prefix), BASE / ".venv"]
     seen = set()
+    roots = [Path(sys.prefix), BASE / ".venv"]
     for root in roots:
-        if not root.exists():
-            continue
-        for path in root.rglob("*"):
-            if not path.is_file() or path in seen:
-                continue
-            text = path.as_posix()
-            if (path.name.startswith("_pywhispercpp") and path.suffix == ".so") or "/pywhispercpp/.dylibs/" in text:
-                seen.add(path)
-                found.append(path)
-    return found
+        for site in _site_packages(root):
+            for path in site.glob("_pywhispercpp*.so"):
+                if path.is_file() and path not in seen:
+                    seen.add(path)
+                    found.append(path)
+            dylibs = site / "pywhispercpp" / ".dylibs"
+            if dylibs.is_dir():
+                for path in dylibs.iterdir():
+                    if path.is_file() and path not in seen:
+                        seen.add(path)
+                        found.append(path)
+    whisper_files_cache = found
+    return list(found)
 
 
 def component_files(item: str) -> list[Path]:
@@ -1444,10 +1458,14 @@ async def ensure_prepared(item: str):
     reason = unavailable_reason(item)
     if reason:
         raise RuntimeError(reason)
-    if checks.get(item, {}).get("state") != "ready":
-        result = await prepare_item(item)
-        if not result.get("ok"):
-            raise RuntimeError(result.get("reason") or ("元件檢查失敗，" + RERUN))
+    current = checks.get(item) or {}
+    if current.get("state") == "ready":
+        return
+    if current.get("state") == "failed":
+        raise RuntimeError(current.get("reason") or ("元件檢查失敗，" + RERUN))
+    result = await prepare_item(item)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("reason") or ("元件檢查失敗，" + RERUN))
 
 
 def unpack_item(item: str):

@@ -207,13 +207,13 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
     modelPort.onMessage.addListener((message) => {
-      if (message?.reason) {
-        status.textContent = message.reason;
-        return;
-      }
       if (message?.event === "prepare") {
         window.clearTimeout(prepareTimers.get(message.id));
         prepareTimers.delete(message.id);
+        return;
+      }
+      if (message?.reason) {
+        status.textContent = message.reason;
         return;
       }
       if (message?.event !== "models" || !Array.isArray(message.items)) return;
@@ -228,18 +228,28 @@ document.addEventListener("DOMContentLoaded", async () => {
         row.className = "rounded bg-gray-900 p-3 space-y-1";
         const title = document.createElement("p");
         title.textContent = `${item.label}（${item.license}，${Math.round(item.bytes / 1e6)} MB）`;
-        const state = document.createElement("p");
-        const check = item.check;
-        const checkFailed = check?.state === "failed";
-        state.textContent = check?.state === "checking" ? "正在檢查系統是否允許執行…"
-          : check?.state === "ready" ? "元件可用"
-          : checkFailed ? check.reason
-          : item.state === "ready" ? "已下載"
+        const downloadText = item.state === "ready" ? "已下載"
           : item.state === "downloading" ? `下載中 ${item.percent ?? 0}%`
           : item.state === "unavailable" ? `不可用：${item.reason}`
           : item.state === "failed" ? item.reason
           : `未下載，約 ${Math.round(item.bytes / 1e6)} MB`;
+        const check = item.check;
+        const checkFailed = check?.state === "failed";
+        if (check?.state) {
+          window.clearTimeout(prepareTimers.get(item.id));
+          prepareTimers.delete(item.id);
+        }
+        const state = document.createElement("p");
+        if (check?.state === "checking") state.textContent = "正在檢查系統是否允許執行…";
+        else if (check?.state === "ready") state.textContent = "元件可用";
+        else if (checkFailed) state.textContent = check.reason;
+        else state.textContent = downloadText;
         row.append(title, state);
+        if (check?.state) {
+          const download = document.createElement("p");
+          download.textContent = downloadText;
+          row.appendChild(download);
+        }
         if (!checkFailed && (item.state === "missing" || item.state === "failed" || item.state === "unavailable")) {
           const button = document.createElement("button");
           button.type = "button";

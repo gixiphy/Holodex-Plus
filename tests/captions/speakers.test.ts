@@ -92,6 +92,12 @@ it("labels two speakers in one player and does not send labels to translation", 
   await vi.waitFor(() => expect(translate).toHaveBeenCalled());
   expect(translate.mock.calls[0][0]).toBe("こんにちは\nはい");
   expect(String(translate.mock.calls[0][0])).not.toContain("①");
+  translate.mockRejectedValueOnce(new Error("failed"));
+  receive("だめ", { speakers: ["1", "2"] });
+  await vi.waitFor(() => expect(document.querySelector('[data-role="enable"]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('[data-role="enable"]')!.click();
+  await vi.waitFor(() => expect(translate.mock.calls.at(-1)![0]).toBe("だめ"));
+  expect(String(translate.mock.calls.at(-1)![0])).not.toContain("①");
 });
 
 it("keeps a leading circled number in the source line", async () => {
@@ -118,20 +124,52 @@ it("shows overlap marks and no mark when the speaker is unknown", async () => {
 
 it("numbers speakers separately in two players", async () => {
   mockModels();
-  const firstButton = await mount();
-  firstButton.click();
-  firstButton.click();
+  get.mockImplementation(async (key: string) => {
+    if (key === "bilingualCaptions") return true;
+    if (key === "captionTargetLanguage") return "zh-Hant";
+    if (key === "voiceModel") return "sensevoice";
+    if (key === "translationModel") return "browser";
+    return null;
+  });
+  const install = playerControls.installTranslationButton;
+  vi.spyOn(playerControls, "installTranslationButton").mockImplementation((doc, toggle) =>
+    install(doc, (player) => toggle(player, true)));
+  vi.mocked(captureVoice).mockReturnValue(vi.fn());
+
+  async function openPlayer() {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const win = frame.contentWindow!;
+    win.document.body.innerHTML = playerMarkup();
+    const stop = await startBilingualCaptions(win);
+    return {
+      win,
+      stop,
+      button: win.document.querySelector<HTMLButtonElement>(".hdx-translate-button")!,
+    };
+  }
+
+  const first = await openPlayer();
+  const second = await openPlayer();
+  dispose = () => {
+    first.stop();
+    second.stop();
+  };
+  first.button.click();
+  first.button.click();
+  expect(first.button.dataset.mode).toBe("speakers");
+  expect(second.button.dataset.mode).toBe("off");
   vi.mocked(captureVoice).mock.calls[1][1]("A\nB", { speakers: ["1", "2"] });
-  await vi.waitFor(() => expect(document.body.textContent).toContain("① A"));
-  dispose?.();
-  document.body.replaceChildren();
-  vi.mocked(captureVoice).mockClear();
-  const secondButton = await mount();
-  secondButton.click();
-  secondButton.click();
-  vi.mocked(captureVoice).mock.calls[1][1]("C\nD", { speakers: ["1", "2"] });
-  await vi.waitFor(() => expect(document.body.textContent).toContain("① C"));
-  expect(document.body.textContent).not.toContain("① A");
+  await vi.waitFor(() => expect(first.win.document.body.textContent).toContain("① A"));
+  second.button.click();
+  expect(second.button.dataset.mode).toBe("translate");
+  expect(first.button.dataset.mode).toBe("speakers");
+  second.button.click();
+  vi.mocked(captureVoice).mock.calls.at(-1)![1]("C\nD", { speakers: ["1", "2"] });
+  await vi.waitFor(() => expect(second.win.document.body.textContent).toContain("① C"));
+  expect(first.win.document.body.textContent).toContain("① A");
+  expect(first.win.document.body.textContent).not.toContain("① C");
+  expect(set).not.toHaveBeenCalled();
 });
 
 it("shows no speaker labels on the first translation step", async () => {

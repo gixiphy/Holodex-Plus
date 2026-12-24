@@ -145,6 +145,97 @@ it("prepares a selected engine after the first model status and reports check re
   expect([...status.querySelectorAll("button")].some((button) => button.textContent === "重試下載")).toBe(false);
 });
 
+it("keeps download progress visible after the component check passes", async () => {
+  page();
+  const port = {
+    onMessage: { addListener: vi.fn() },
+    onDisconnect: { addListener: vi.fn() },
+    postMessage: vi.fn(),
+    disconnect: vi.fn(),
+  };
+  chromeStub(vi.fn(() => port));
+  vi.resetModules();
+  await import("../../src/pages/options/index");
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  await vi.waitFor(() => expect(document.querySelectorAll("select").length).toBeGreaterThan(1));
+  const details = document.querySelector<HTMLDetailsElement>("#local-models")!;
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  const listener = port.onMessage.addListener.mock.calls[0][0];
+  const status = document.getElementById("local-models-status")!;
+  listener({
+    event: "models",
+    items: [{
+      id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1348432160,
+      state: "downloading", percent: 42, check: { state: "ready" },
+    }],
+  });
+  expect(status.textContent).toContain("元件可用");
+  expect(status.textContent).toContain("下載中 42%");
+  listener({
+    event: "models",
+    items: [{
+      id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1348432160,
+      state: "missing", check: { state: "ready" },
+    }],
+  });
+  expect(status.textContent).toContain("元件可用");
+  expect(status.textContent).toContain("未下載");
+  expect([...status.querySelectorAll("button")].some((button) => button.textContent === "下載")).toBe(true);
+  listener({
+    event: "models",
+    items: [{
+      id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1348432160,
+      state: "failed", reason: "檔案核對失敗", check: { state: "ready" },
+    }],
+  });
+  expect(status.textContent).toContain("元件可用");
+  expect(status.textContent).toContain("檔案核對失敗");
+  expect([...status.querySelectorAll("button")].some((button) => button.textContent === "重試下載")).toBe(true);
+});
+
+it("does not add a rerun hint after a check status arrives", async () => {
+  page();
+  const port = {
+    onMessage: { addListener: vi.fn() },
+    onDisconnect: { addListener: vi.fn() },
+    postMessage: vi.fn(),
+    disconnect: vi.fn(),
+  };
+  chromeStub(vi.fn(() => port));
+  vi.resetModules();
+  await import("../../src/pages/options/index");
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  await vi.waitFor(() => expect(document.querySelectorAll("select").length).toBeGreaterThan(1));
+  const translation = [...document.querySelectorAll("select")].find((select) =>
+    [...select.options].some((option) => option.value === "hy-mt3"))!;
+  vi.useFakeTimers();
+  translation.value = "hy-mt3";
+  translation.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(port.onMessage.addListener).toHaveBeenCalled());
+  const listener = port.onMessage.addListener.mock.calls[0][0];
+  listener({ event: "models", items: [{ id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1, state: "missing" }] });
+  listener({
+    event: "models",
+    items: [{ id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1, state: "missing", check: { state: "checking" } }],
+  });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(document.getElementById("local-models-status")!.textContent).toContain("正在檢查系統是否允許執行…");
+  expect(document.getElementById("local-models-status")!.textContent).not.toContain("請重跑安裝指令");
+  listener({ event: "prepare", id: "hy-mt3", ok: false, reason: "元件檢查失敗，請重跑安裝指令" });
+  listener({
+    event: "models",
+    items: [{
+      id: "hy-mt3", label: "Hy-MT3 1.8B", license: "Apache-2.0", bytes: 1, state: "missing",
+      check: { state: "failed", reason: "元件檢查失敗，請重跑安裝指令" },
+    }],
+  });
+  await vi.advanceTimersByTimeAsync(5000);
+  const text = document.getElementById("local-models-status")!.textContent ?? "";
+  expect(text).toContain("元件檢查失敗，請重跑安裝指令");
+  expect(text.split("請重跑安裝指令").length - 1).toBe(1);
+});
+
 it("asks to rerun the installer when prepare gets no reply", async () => {
   page();
   const port = {

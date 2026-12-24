@@ -156,6 +156,18 @@ describe("Twitch player translation", () => {
     isOff(button);
   });
 
+  it("keeps the playback timeout after switching to speaker translation", async () => {
+    const button = await mount();
+    addPlayButton();
+    vi.useFakeTimers();
+    button.click();
+    button.click();
+    expect(overlay()!.textContent).toContain("開始後會使用多人聲辨識翻譯");
+    vi.advanceTimersByTime(20000);
+    expect(overlay()!.textContent).toContain("影片尚未開始播放");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it.each(["video-ad-label", "video-ad-countdown"])("waits for %s to go away and can be cancelled", async (target) => {
     const button = await mount();
     const ad = document.createElement("span");

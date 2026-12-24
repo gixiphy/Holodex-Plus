@@ -70,10 +70,10 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   // Newest revision whose outcome is on screen. Older results must not replace it.
   let appliedRevision = 0;
   let timer: number | undefined;
+  let waitTimer: number | undefined;
   let mode: TranslateMode = "off";
   let waiting = false;
   let activePlayer: HTMLElement | undefined;
-  let activeTrusted = false;
 
   const control = installTranslationButton(doc, toggle);
 
@@ -112,6 +112,8 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     stopVoice?.();
     stopVoice = undefined;
     waiting = false;
+    win.clearTimeout(waitTimer);
+    waitTimer = undefined;
     display("");
     overlay?.dispose();
     overlay = undefined;
@@ -157,7 +159,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     if (mode === "translate" && waiting && activePlayer) {
       mode = "speakers";
       control.setMode(mode);
-      display("", mode === "speakers" ? "開始後會使用多人聲辨識翻譯…" : "等待影片開始播放…");
+      overlay?.setNote("開始後會使用多人聲辨識翻譯…");
       return;
     }
     mode = mode === "off" ? "translate" : "speakers";
@@ -170,7 +172,6 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     overlay = createCaptionOverlay(player);
     control.setMode(mode);
     activePlayer = player;
-    activeTrusted = trusted;
     const twitch = player.matches(TWITCH_PLAYER);
     if (twitch) stopWatching = watchTwitch(player);
     const play = twitch
@@ -194,12 +195,13 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       const cancel = () => {
         observer.disconnect();
         video.removeEventListener("playing", ready);
-        win.clearTimeout(timer);
+        win.clearTimeout(waitTimer);
+        waitTimer = undefined;
       };
       stopCaptions = cancel;
       if (!twitch) observer.observe(doc.getElementById("player-controls")!, { childList: true, subtree: true });
       video.addEventListener("playing", ready);
-      timer = win.setTimeout(() => {
+      waitTimer = win.setTimeout(() => {
         cancel();
         stopCaptions = undefined;
         finishVoice("影片尚未開始播放，請在開播後重試。");
@@ -255,7 +257,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       try {
         stopVoice = captureVoice(video, (text, extra) => {
           void translate(text, false, extra);
-        }, finishVoice, () => display("", mode === "speakers" ? "正在聆聽播放器聲音…" : "正在聆聽播放器聲音…"), voiceChoice);
+        }, finishVoice, () => display("", "正在聆聽播放器聲音…"), voiceChoice);
       } catch {
         finishVoice("無法擷取此影片的聲音，請確認影片正在播放且允許擷取。");
       }

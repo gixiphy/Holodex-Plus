@@ -679,6 +679,9 @@ class LocalModelsTest(unittest.TestCase):
         self.assertIn("請重跑安裝指令", reason)
         loaded = []
         self.models.hooks["whisper_factory"] = lambda _name: loaded.append(True)
+        with self.assertRaises(RuntimeError) as caught:
+            asyncio.run(self.models.ensure_prepared("whisper-small"))
+        self.assertIn("請重跑安裝指令", str(caught.exception))
         self.assertEqual(loaded, [])
 
     def test_prepare_success_failure_timeout_and_unknown_engine(self):
@@ -857,6 +860,60 @@ class LocalModelsTest(unittest.TestCase):
         after = subprocess.run(["xattr", "-p", "com.apple.quarantine", str(marked)], capture_output=True, text=True)
         self.assertEqual(before.stdout, after.stdout)
         self.assertTrue(self.models._quarantine_marked(marked))
+
+    def test_failed_prepare_is_not_retried_during_later_use(self):
+        self.place_llama()
+        self.arm64()
+        calls = []
+
+        def bad(item):
+            calls.append(item)
+            raise RuntimeError("no")
+
+        self.models.hooks["prepare_exec"] = bad
+        failed = asyncio.run(self.models.prepare_item("hy-mt3"))
+        self.assertFalse(failed["ok"])
+        for _ in range(20):
+            with self.assertRaises(RuntimeError) as caught:
+                asyncio.run(self.models.ensure_llama())
+            self.assertIn("請重跑安裝指令", str(caught.exception))
+        self.assertEqual(calls, ["hy-mt3"])
+        self.models.hooks["prepare_exec"] = lambda item: calls.append(item)
+        self.assertEqual(asyncio.run(self.models.prepare_item("hy-mt3")), {"ok": True})
+        self.assertEqual(calls, ["hy-mt3", "hy-mt3"])
+
+    def test_failed_whisper_prepare_is_not_retried_on_reconnect(self):
+        self.arm64()
+        (self.models.MODELS / "ggml-small-q5_1.bin").write_bytes(b"model")
+        calls = []
+
+        def bad(item):
+            calls.append(item)
+            raise RuntimeError("no")
+
+        self.models.hooks["prepare_exec"] = bad
+        failed = asyncio.run(self.models.prepare_item("whisper-small"))
+        self.assertFalse(failed["ok"])
+        for _ in range(5):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(self.models.ensure_prepared("whisper-small"))
+        self.assertEqual(calls, ["whisper-small"])
+
+    def test_whisper_component_files_stay_inside_site_packages(self):
+        site = self.dir / ".venv" / "lib" / "python3.12" / "site-packages"
+        library = site / "_pywhispercpp.cpython-312-darwin.so"
+        dylib = site / "pywhispercpp" / ".dylibs" / "libwhisper.dylib"
+        stray = self.dir / ".venv" / "include" / "_pywhispercpp.so"
+        library.parent.mkdir(parents=True)
+        dylib.parent.mkdir(parents=True)
+        stray.parent.mkdir(parents=True)
+        library.write_text("so")
+        dylib.write_text("dylib")
+        stray.write_text("stray")
+        found = {path.resolve() for path in self.models.whisper_component_files()}
+        self.assertIn(library.resolve(), found)
+        self.assertIn(dylib.resolve(), found)
+        self.assertNotIn(stray.resolve(), found)
 
 
 if __name__ == "__main__":
