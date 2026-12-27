@@ -112,6 +112,7 @@ describe("Twitch player translation", () => {
     expect(first.contains(overlay())).toBe(false);
     button.click();
     button.click();
+    button.click();
     expect(stop).toHaveBeenCalledTimes(2);
     expect(pause).not.toHaveBeenCalled();
     isOff(button);
@@ -123,6 +124,8 @@ describe("Twitch player translation", () => {
     button.click();
     expect(play).toHaveBeenCalledOnce();
     expect(overlay()!.textContent).toContain("等待影片開始播放");
+    button.click();
+    expect(play).toHaveBeenCalledOnce();
     button.click();
     expect(play).toHaveBeenCalledOnce();
     button.click();
@@ -140,20 +143,58 @@ describe("Twitch player translation", () => {
     button.click();
     button.click();
     button.click();
+    button.click();
     startPlaying();
     expect(captureVoice).not.toHaveBeenCalled();
   });
 
   it("explains a playback timeout and then closes", async () => {
     const button = await mount();
-    addPlayButton();
+    const play = addPlayButton();
     vi.useFakeTimers();
     button.click();
     vi.advanceTimersByTime(20000);
     expect(overlay()!.textContent).toContain("影片尚未開始播放");
     expect(button.getAttribute("aria-pressed")).toBe("false");
+    button.click();
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(button.dataset.mode).toBe("translate");
+    vi.advanceTimersByTime(8000);
+    expect(overlay()!.textContent).toContain("等待影片開始播放");
+    vi.advanceTimersByTime(12000);
+    expect(overlay()!.textContent).toContain("影片尚未開始播放");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
     vi.advanceTimersByTime(8000);
     isOff(button);
+  });
+
+  it("starts the live caption mode selected while waiting for playback", async () => {
+    const button = await mount();
+    const play = addPlayButton();
+    button.click();
+    button.click();
+    expect(button.dataset.mode).toBe("live");
+    expect(play).toHaveBeenCalledOnce();
+    expect(captureVoice).not.toHaveBeenCalled();
+    startPlaying();
+    expect(play).toHaveBeenCalledOnce();
+    expect(captureVoice).toHaveBeenCalledOnce();
+    expect(vi.mocked(captureVoice).mock.calls[0][4]).toEqual({ model: "sensevoice", speakers: false });
+    expect(button.dataset.mode).toBe("live");
+  });
+
+  it("captures the new player when the button moves before switching to live captions", async () => {
+    const button = await mount(playerHTML + playerHTML);
+    const [first, second] = document.querySelectorAll(".video-player__container");
+    button.click();
+    expect(vi.mocked(captureVoice).mock.calls[0][0]).toBe(first.querySelector("video"));
+    second.querySelector(".player-controls__right-control-group")!.prepend(button);
+    button.click();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(captureVoice).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(captureVoice).mock.calls[1][0]).toBe(second.querySelector("video"));
+    expect(vi.mocked(captureVoice).mock.calls[1][4]).toEqual({ model: "sensevoice", speakers: false });
+    expect(button.dataset.mode).toBe("live");
   });
 
   it("keeps the playback timeout after switching to speaker translation", async () => {
@@ -161,6 +202,8 @@ describe("Twitch player translation", () => {
     addPlayButton();
     vi.useFakeTimers();
     button.click();
+    button.click();
+    expect(overlay()!.textContent).toContain("開始後會使用即時字幕");
     button.click();
     expect(overlay()!.textContent).toContain("開始後會使用多人聲辨識翻譯");
     vi.advanceTimersByTime(20000);
@@ -178,6 +221,7 @@ describe("Twitch player translation", () => {
     container.append(wrapper);
     button.click();
     expect(overlay()!.textContent).toContain("廣告結束後");
+    button.click();
     button.click();
     button.click();
     wrapper.remove();
@@ -225,6 +269,7 @@ describe("Twitch player translation", () => {
     expect(live.size).toBe(2);
     const popstate = add.mock.calls.filter(([type]) => type === "popstate");
     expect(popstate).toHaveLength(1);
+    button.click();
     button.click();
     button.click();
     expect(live.size).toBe(0);

@@ -1,6 +1,6 @@
 export const TWITCH_PLAYER = ".video-player__container";
 
-export type TranslateMode = "off" | "translate" | "speakers";
+export type TranslateMode = "off" | "translate" | "live" | "speakers";
 
 export function previewPlayButton(doc: Document) {
   return doc.querySelector<HTMLButtonElement>(
@@ -10,7 +10,8 @@ export function previewPlayButton(doc: Document) {
 
 const LABELS: Record<TranslateMode, string> = {
   off: "開啟翻譯",
-  translate: "翻譯中，按一下切換為多人聲",
+  translate: "翻譯中，按一下切換為即時字幕",
+  live: "即時字幕中，按一下切換為多人聲",
   speakers: "多人聲翻譯中，按一下關閉",
 };
 
@@ -36,7 +37,9 @@ export function installTranslationButton(doc: Document, toggle: (player: HTMLEle
     const person = mode === "speakers"
       ? `<circle cx="18.2" cy="7.2" r="2.1" fill="currentColor" stroke="none"/>
          <path d="M15.2 13.2c.5-1.6 1.6-2.4 3-2.4s2.5.8 3 2.4"/>`
-      : "";
+      : mode === "live"
+        ? `<path stroke-width="1.4" d="M17.5 3.5v3M20 2v6M22.5 3.5v3"/>`
+        : "";
     button.innerHTML = `<svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"
       fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
       <path d="M3 6h12M9 3v3m4 0C12 11 8 15 3 17m2-8c1 3 3 5 6 6m1 6 4.5-11L21 21m-7.5-3h6"/>

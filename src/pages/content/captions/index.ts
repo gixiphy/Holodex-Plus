@@ -20,6 +20,13 @@ function allowed(value: unknown, choices: Set<string>, fallback: string) {
   return typeof value === "string" && choices.has(value) ? value : fallback;
 }
 
+const NEXT: Record<TranslateMode, TranslateMode> = {
+  off: "translate", translate: "live", live: "speakers", speakers: "off",
+};
+const STAGE: Record<TranslateMode, string> = {
+  off: "", translate: "翻譯", live: "即時字幕", speakers: "多人聲辨識翻譯",
+};
+
 const SPEAKER_MARKS = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧"];
 
 function shortSpeaker(speaker: string) {
@@ -123,6 +130,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     if (!error) return reset();
     stopVoice?.();
     stopVoice = undefined;
+    waiting = false;
     mode = "off";
     control.setMode("off");
     display("", error);
@@ -155,15 +163,19 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   }
 
   function toggle(player: HTMLElement, trusted: boolean) {
-    if (mode === "speakers") return reset();
-    if (mode === "translate" && waiting && activePlayer) {
-      mode = "speakers";
-      control.setMode(mode);
-      overlay?.setNote("開始後會使用多人聲辨識翻譯…");
-      return;
+    const next = NEXT[mode];
+    if (next === "off") return reset();
+    // Translate and live use the same plain capture, so keep its connection.
+    const keepVoice = next === "live" && !!stopVoice && activePlayer === player;
+    mode = next;
+    if (!waiting && !keepVoice) return begin(player, trusted);
+    control.setMode(mode);
+    if (waiting) overlay?.setNote(`開始後會使用${STAGE[mode]}…`);
+    else {
+      stopCaptions?.();
+      stopCaptions = undefined;
+      display("", "即時字幕已開啟，等待語音…");
     }
-    mode = mode === "off" ? "translate" : "speakers";
-    begin(player, trusted);
   }
 
   function begin(player: HTMLElement, trusted: boolean) {
@@ -181,7 +193,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
     if (play && video?.paused && !video.readyState) {
       if (!trusted) return reset();
       waiting = true;
-      display("", mode === "speakers" ? "等待影片開始播放後使用多人聲辨識翻譯…" : "等待影片開始播放…");
+      display("", mode === "translate" ? "等待影片開始播放…" : `等待影片開始播放後使用${STAGE[mode]}…`);
       // The embed creates its CC and live controls separately from the playing event.
       const ready = () => {
         if (video.paused || video.readyState < 2) return;
@@ -220,7 +232,7 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
   function afterAds(player: HTMLElement, trusted: boolean) {
     if (inAd(player)) {
       waiting = true;
-      display("", mode === "speakers" ? "廣告結束後會自動開啟多人聲辨識翻譯…" : "廣告結束後會自動開啟翻譯…");
+      display("", `廣告結束後會自動開啟${STAGE[mode]}…`);
       const observer = new MutationObserver(() => {
         if (inAd(player)) return;
         observer.disconnect();
@@ -248,10 +260,10 @@ export async function startBilingualCaptions(win: Window = window): Promise<() =
       || !!player.querySelector(".ytp-live-badge")?.getClientRects().length;
     const noCC = !cc || cc.disabled || cc.getAttribute("aria-disabled") === "true"
       || win.getComputedStyle(cc).display === "none";
-    if (mode === "speakers" || live || noCC) {
+    if (mode !== "translate" || live || noCC) {
       if (!trusted) return reset();
       if (!video) return finishVoice("請先播放影片再開啟語音翻譯。");
-      display("", mode === "speakers" ? "正在啟動多人聲辨識…" : "正在啟動 LiveCaption…");
+      display("", mode === "speakers" ? "正在啟動多人聲辨識…" : mode === "live" ? "正在啟動即時字幕…" : "正在啟動 LiveCaption…");
       voiceVideo = video;
       const voiceChoice: VoiceChoice = { model: voiceModel, speakers: mode === "speakers" };
       try {
