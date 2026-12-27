@@ -173,6 +173,7 @@ describe("automatic caption translation", () => {
     expect(button.hidden).toBe(true);
     toggle.click();
     toggle.click();
+    toggle.click();
     expect(stop).toHaveBeenCalledTimes(2);
     expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
   });
@@ -195,6 +196,8 @@ describe("automatic caption translation", () => {
     toggle.click();
     expect(play).toHaveBeenCalledOnce();
     toggle.click();
+    expect(play).toHaveBeenCalledOnce();
+    toggle.click();
     expect(document.getElementById("hdx-bilingual-caption")).toBeNull();
     video.dispatchEvent(new Event("playing"));
     expect(captureVoice).not.toHaveBeenCalled();
@@ -207,6 +210,7 @@ describe("automatic caption translation", () => {
     await vi.waitFor(() => expect(captureVoice).toHaveBeenCalledOnce());
     expect(toggle.parentElement).toBe(top.querySelector(".player-controls-top-right"));
     expect(document.querySelectorAll(".hdx-translate-button")).toHaveLength(1);
+    toggle.click();
     toggle.click();
     toggle.click();
     expect(stop).toHaveBeenCalledTimes(2);
@@ -235,6 +239,7 @@ describe("automatic caption translation", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     toggle.click();
     toggle.click();
+    toggle.click();
     expect(stop).toHaveBeenCalledTimes(2);
     expect(document.querySelector("#hdx-bilingual-caption")).toBeNull();
   });
@@ -260,9 +265,15 @@ describe("automatic caption translation", () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain("譯文 ja こんにちは"));
     expect(captureVoice).not.toHaveBeenCalled();
     toggle.click();
+    expect(toggle.dataset.mode).toBe("live");
     expect(cc.getAttribute("aria-pressed")).toBe("false");
     expect(captureVoice).toHaveBeenCalledOnce();
+    expect(vi.mocked(captureVoice).mock.calls[0][4]).toEqual({ model: "sensevoice", speakers: false });
     toggle.click();
+    expect(toggle.dataset.mode).toBe("speakers");
+    expect(cc.getAttribute("aria-pressed")).toBe("false");
+    toggle.click();
+    expect(toggle.dataset.mode).toBe("off");
     expect(cc.getAttribute("aria-pressed")).toBe("false");
   });
 
@@ -270,6 +281,7 @@ describe("automatic caption translation", () => {
     const { toggle, stop } = await mountLivePlayer();
     const player = document.getElementById("movie_player")!;
     player.classList.add("ad-showing");
+    toggle.click();
     toggle.click();
     toggle.click();
     toggle.click();
@@ -345,6 +357,7 @@ describe("automatic caption translation", () => {
     await vi.advanceTimersByTimeAsync(180);
     const output = document.querySelector('[data-role="translated"]')!;
     expect(output.textContent).toBe("譯文 ja 新しい");
+    toggle.click();
     toggle.click();
     toggle.click();
     expect(stop).toHaveBeenCalledTimes(2);
@@ -469,6 +482,7 @@ describe("automatic caption translation", () => {
     toggle.click();
     vi.mocked(captureVoice).mock.calls[0][1]("ja は1");
     await vi.advanceTimersByTimeAsync(0);
+    toggle.click();
     toggle.click();
     toggle.click();
     toggle.click();
