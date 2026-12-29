@@ -78,7 +78,7 @@ for Chrome by default.
 
 1. Clone this repository or click "Use this template"
 2. Change `name` and `description` in `manifest.json`
-3. Run `yarn` or `npm i` (check your node version >= 16)
+3. Run `yarn` or `npm i` (use Node 24, see `.nvmrc`)
 4. Run `yarn dev[:chrome|:firefox]`, or `npm run dev[:chrome|:firefox]`
 
 Running a `dev` command will build your extension and watch for changes in the 
@@ -136,7 +136,7 @@ build: {
 CSS files in the `src/pages/*` directories are not necessary. They are left in there in case you want 
 to use it in combination with Tailwind CSS. **Feel free to delete them**.
 
-Tailwind can be configured as usual in the `tailwind.config.cjs` file. See doc link below.
+Tailwind is configured in `src/assets/styles/tailwind.css`. See doc link below.
 
 #### Internationalization (i18n)
 To enable internationalization set the `localize` flag in the `vite.config.base.ts` to `true`.
