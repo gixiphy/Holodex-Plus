@@ -16,15 +16,18 @@ void startBilingualCaptions();
 
   let pageUrl: string;
   let pageType: string;
+  let pageObserver: MutationObserver | undefined;
+  let stopWatchingScroll: (() => void) | undefined;
 
   const selectors = {
-    shorts: "ytd-reel-video-renderer[is-active] #actions reel-action-bar-view-model",
+    activeShorts: "ytd-reel-video-renderer[is-active] #actions reel-action-bar-view-model",
+    shorts: "reel-action-bar-view-model",
+    shortsReady: "button-view-model svg",
     watch: "#actions #top-level-buttons-computed",
     buttonID: "#holodex-button",
     tooltip: "yt-tooltip",
     tooltipID: "#holodex-tooltip",
-    button: () => { return pageType === "shorts" ? selectors.shorts : selectors.watch; },
-    buttonFull: () => { return selectors.button() + " " + selectors.buttonID; },
+    watchButton: () => { return selectors.watch + " " + selectors.buttonID; },
   }
 
   // This fires on both new page (re)load and internal navigation to another page
@@ -33,31 +36,77 @@ void startBilingualCaptions();
     console.debug("[Holodex+] yt-navigate-finish event.detail:", evt.detail);
     pageUrl = "https://www.youtube.com" + evt.detail.response.url;
     pageType = evt.detail.pageType;
-    let counter = 0;
+    pageObserver?.disconnect();
+    pageObserver = undefined;
+    stopWatchingScroll?.();
+    stopWatchingScroll = undefined;
 
     if (pageType !== "shorts" && pageType !== "watch") return;
     const ytdApp = document.querySelector("ytd-app");
     if (!ytdApp) return;
 
     render.tooltip(ytdApp.querySelector(selectors.tooltip));
-    console.time("[Holodex+] MutationObserver")
 
     // Setup mutation observer to (re)render on Watch and Shorts pages,
     // both for new page (re)load and internal navigation to another page.
-    new MutationObserver((_, observer) => {
-      if (pageType !== "shorts" && pageType !== "watch") return;
-      const iteration = ++counter;
+    let pending = false;
+    const schedule = () => {
+      if (pending) return;
+      pending = true;
       setTimeout(async () => {
-        if (ytdApp.querySelector(selectors.buttonFull())) return;
-        await render.button(ytdApp.querySelector(selectors.button()))
+        pending = false;
+        if (pageObserver !== observer) return;
+        const target = findTarget(ytdApp);
+        if (!target) return;
+        await render.button(target);
 
-        if (!ytdApp.querySelector(selectors.buttonFull())) return;
-        console.timeEnd("[Holodex+] MutationObserver")
-        console.log("[Holodex+] MutationObserver Iteration:", iteration)
-        observer.disconnect();
+        // Shorts keep observing: the next reel's action bar can show up after this one is done.
+        if (pageType === "watch" && ytdApp.querySelector(selectors.watchButton())) observer.disconnect();
       }, 200);
-    }).observe(ytdApp, { childList: true, subtree: true });
+    };
+    const observer = new MutationObserver(schedule);
+    pageObserver = observer;
+    observer.observe(ytdApp, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["is-active"],
+    });
+    if (pageType === "shorts") {
+      // A preloaded bar can move into view without any DOM mutation.
+      // Capture also catches scroll events from inner containers, which do not bubble.
+      const events = ["scroll", "transitionend"];
+      const options = { capture: true, passive: true };
+      for (const type of events) window.addEventListener(type, schedule, options);
+      stopWatchingScroll = () => {
+        for (const type of events) window.removeEventListener(type, schedule, options);
+      };
+    }
+    schedule();
   });
+
+  /** The action bar that still needs a Holodex button, or null when there is nothing to do yet. */
+  function findTarget(ytdApp: Element) {
+    if (pageType === "watch") {
+      return ytdApp.querySelector(selectors.watchButton()) ? null : ytdApp.querySelector(selectors.watch);
+    }
+    const active = ytdApp.querySelector(selectors.activeShorts);
+    const bars = active ? [active] : [...ytdApp.querySelectorAll(selectors.shorts)];
+    // Dedupe per bar: buttons left in earlier reels must not block the current one.
+    return bars.find((bar) =>
+      bar.querySelector(selectors.shortsReady) && !bar.querySelector(selectors.buttonID)
+      && (active || inViewport(bar))) ?? null;
+  }
+
+  function inViewport(bar: Element) {
+    const hasBox = ({ width, height }: DOMRect) => width > 0 && height > 0;
+    let rect = bar.getBoundingClientRect();
+    // A host with `display: contents` has no box of its own, so measure a button inside it.
+    if (!hasBox(rect)) {
+      const inner = [...bar.querySelectorAll("button")].map((node) => node.getBoundingClientRect()).find(hasBox);
+      if (!inner) return false;
+      rect = inner;
+    }
+    const { top, right, bottom, left } = rect;
+    return bottom > 0 && right > 0 && top < window.innerHeight && left < window.innerWidth;
+  }
 
   const render: { tooltip: Function, button: Function } = {
     tooltip: async (target: Element) => {
@@ -97,14 +146,15 @@ void startBilingualCaptions();
     console.debug("[Holodex+] yt button clicked:", response);
   }
 
-  function ytButton_MouseEnter() {
+  function ytButton_MouseEnter(evt: Event) {
     const ytPopover = document.getElementById("holodex-tooltip");
     if (!ytPopover) return;
 
-    const ytButton = document.querySelector(selectors.buttonFull() + " button");
+    const container = evt.currentTarget as Element;
+    const ytButton = container.querySelector("button");
     if (!ytButton) return;
 
-    const ytLogo = document.querySelector(selectors.buttonFull() + " svg");
+    const ytLogo = container.querySelector("svg");
     if (!ytLogo) return;
     ytLogo.outerHTML = logo.outerHTML;
 
@@ -123,11 +173,11 @@ void startBilingualCaptions();
     }, 100);
   }
 
-  function ytButton_MouseLeave() {
+  function ytButton_MouseLeave(evt: Event) {
     const ytPopover = document.getElementById("holodex-tooltip");
     if (!ytPopover) return;
 
-    const ytLogo = document.querySelector(selectors.buttonFull() + " svg");
+    const ytLogo = (evt.currentTarget as Element).querySelector("svg");
     if (!ytLogo) return;
     ytLogo.outerHTML = outline.outerHTML;
 
@@ -142,7 +192,10 @@ void startBilingualCaptions();
   }
 
   async function createButton(target: Element) {
-    const container = target.lastChild?.cloneNode(true) as Element;
+    const source = pageType === "shorts"
+      ? [...target.querySelectorAll("button-view-model")].filter((node) => node.querySelector("svg")).at(-1)
+      : target.lastChild;
+    const container = source?.cloneNode(true) as Element;
     container.id = "holodex-button";
     container.removeAttribute("hidden");
     container.addEventListener("click", ytButton_Click);
@@ -160,14 +213,8 @@ void startBilingualCaptions();
       return container;
     }
 
-    let label = ytButton.nextSibling
-    if (!label) {
-      const child = ytButton.firstChild;
-      if (!child) return;
-      label = child.nextSibling;
-      if (!label) return;
-    }
-    label.textContent = "Holodex";
+    const label = ytButton.nextSibling ?? ytButton.firstChild?.nextSibling;
+    if (label) label.textContent = "Holodex";
 
     const holodexIcon = ytButton.querySelector("svg");
     if (!holodexIcon) return;
