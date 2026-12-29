@@ -1,7 +1,6 @@
 import fs from 'fs';
 import { resolve } from 'path';
-import type { Plugin } from 'vite';
-import tsconfigPaths from 'vite-tsconfig-paths';
+import type { BuildOptions, Plugin } from 'vite';
 // import type { PluginOption } from 'vite';
 
 // plugin to remove dev icons from prod build
@@ -31,7 +30,7 @@ export function classicPageScripts(entries: string[]): Plugin {
   const entrySet = new Set(entries.map((e) => resolve(e)));
   let root = process.cwd();
   let mode = 'production';
-  let minify: boolean | 'esbuild' | 'terser' = true;
+  let minify: BuildOptions['minify'] = true;
   let define: Record<string, string> | undefined;
 
   return {
@@ -59,7 +58,7 @@ export function classicPageScripts(entries: string[]): Plugin {
           mode,
           define,
           logLevel: 'warn',
-          plugins: [tsconfigPaths()],
+          resolve: { tsconfigPaths: true },
           build: {
             write: false,
             emptyOutDir: false,
@@ -67,9 +66,9 @@ export function classicPageScripts(entries: string[]): Plugin {
             modulePreload: false,
             sourcemap: false,
             minify,
-            rollupOptions: {
+            rolldownOptions: {
               input: facadePath,
-              output: { format: 'iife', inlineDynamicImports: true },
+              output: { format: 'iife', codeSplitting: false, strict: true },
             },
           },
         });

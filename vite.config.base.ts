@@ -2,7 +2,7 @@ import react from '@vitejs/plugin-react';
 import { resolve } from 'path';
 import { defineDynamicResource, ManifestV3Export } from '@crxjs/vite-plugin';
 import { defineConfig, BuildOptions } from 'vite';
-import tsconfigPaths from 'vite-tsconfig-paths'
+import tailwindcss from '@tailwindcss/vite';
 import { classicPageScripts, stripDevIcons } from './custom-vite-plugins';
 import manifest from './manifest.json';
 import devManifest from './manifest.dev.json';
@@ -54,11 +54,14 @@ export const baseBuildOptions: BuildOptions = {
 
 export default defineConfig({
   plugins: [
-    tsconfigPaths(),
     react(),
+    tailwindcss(),
     stripDevIcons(isDev),
     classicPageScripts([resolve(__dirname, 'src/pages/content/holodex/holodex-inject.ts')]),
     // crxI18n({ localize, src: './src/locales' })
   ],
+  resolve: {
+    tsconfigPaths: true,
+  },
   publicDir: resolve(__dirname, 'public'),
 });
