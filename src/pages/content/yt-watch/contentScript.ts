@@ -1,8 +1,9 @@
-import { Options, loadSVGElement } from "@utils";
+import { Options, loadSVGElement, svg } from "@utils";
 import { runtime } from "webextension-polyfill";
 import logoRaw from "@assets/img/logo.svg?raw"
 import outlineRaw from "@assets/img/outline.svg?raw";
 import { startBilingualCaptions } from "../captions";
+import { editWatchLater } from "./watch-later";
 
 void startBilingualCaptions();
 
@@ -25,10 +26,25 @@ void startBilingualCaptions();
     shortsReady: "button-view-model svg",
     watch: "#actions #top-level-buttons-computed",
     buttonID: "#holodex-button",
+    watchLaterID: "#holodex-watch-later",
     tooltip: "yt-tooltip",
     tooltipID: "#holodex-tooltip",
     watchButton: () => { return selectors.watch + " " + selectors.buttonID; },
   }
+
+  type WatchLaterState = { saved: boolean, pending?: boolean, failed?: boolean };
+  type WatchLaterView = { button: HTMLButtonElement, icon: SVGPathElement, label: Element | null, shown?: string };
+  // Keyed by video id; "" holds the failure shown when the URL has no id.
+  const watchLaterStates = new Map<string, WatchLaterState>();
+  const watchLaterViews = new WeakMap<Element, WatchLaterView>();
+  const circle = "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z";
+  const ring = circle + "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16z";
+  const hands = "M11 6.5h2v5l4.2 2.5-1 1.7L11 12.6z";
+  const watchLaterIcons = {
+    idle: ring + hands,
+    saved: circle + hands,
+    failed: ring + "M11 7h2v6.5h-2zM11 15h2v2h-2z",
+  };
 
   // This fires on both new page (re)load and internal navigation to another page
   // allowing it to clear the rendered flag.
@@ -56,6 +72,8 @@ void startBilingualCaptions();
       setTimeout(async () => {
         pending = false;
         if (pageObserver !== observer) return;
+        // Before findTarget: a bar reused for the next Short already has its buttons.
+        if (pageType === "shorts") paintAllWatchLater();
         const target = findTarget(ytdApp);
         if (!target) return;
         await render.button(target);
@@ -122,7 +140,8 @@ void startBilingualCaptions();
         target.querySelector(selectors.tooltipID));
     },
     button: async (target: Element) => {
-      const nodes = target.querySelectorAll(selectors.buttonID)
+      const nodes = target.querySelectorAll(
+        pageType === "shorts" ? `${selectors.buttonID}, ${selectors.watchLaterID}` : selectors.buttonID)
       for (const node of nodes)
         node.remove();
 
@@ -130,8 +149,11 @@ void startBilingualCaptions();
       const container = await createButton(target);
       if (!container) return;
 
-      if (pageType === "shorts") target.insertBefore(container, target.firstChild);
-      else target.querySelector("yt-button-view-model")?.after(container)
+      if (pageType === "shorts") {
+        const watchLater = createWatchLaterButton(target);
+        target.insertBefore(container, target.firstChild);
+        if (watchLater) container.after(watchLater);
+      } else target.querySelector("yt-button-view-model")?.after(container)
 
       console.debug("[Holodex+] Holodex button rendered:",
         target.querySelector(selectors.buttonID));
@@ -192,10 +214,7 @@ void startBilingualCaptions();
   }
 
   async function createButton(target: Element) {
-    const source = pageType === "shorts"
-      ? [...target.querySelectorAll("button-view-model")].filter((node) => node.querySelector("svg")).at(-1)
-      : target.lastChild;
-    const container = source?.cloneNode(true) as Element;
+    const container = (pageType === "shorts" ? cloneShortsButton(target) : target.lastChild?.cloneNode(true)) as Element;
     container.id = "holodex-button";
     container.removeAttribute("hidden");
     container.addEventListener("click", ytButton_Click);
@@ -221,6 +240,96 @@ void startBilingualCaptions();
     holodexIcon.outerHTML = outline.outerHTML;
 
     return container;
+  }
+
+  function cloneShortsButton(target: Element) {
+    return [...target.querySelectorAll("button-view-model")].filter((node) => node.querySelector("svg")).at(-1)
+      ?.cloneNode(true) as Element | undefined;
+  }
+
+  function currentShortsId() {
+    return location.pathname.match(/^\/shorts\/([\w-]{11})(?:\/|$)/)?.[1] ?? "";
+  }
+
+  function createWatchLaterButton(target: Element) {
+    const container = cloneShortsButton(target);
+    const button = container?.querySelector("button");
+    const sourceIcon = button?.querySelector("svg");
+    if (!container || !button || !sourceIcon) return;
+    container.id = "holodex-watch-later";
+    container.removeAttribute("hidden");
+    for (const name of ["disabled", "aria-disabled", "aria-describedby", "aria-haspopup", "aria-expanded"]) {
+      button.removeAttribute(name);
+    }
+
+    const icon = svg(watchLaterIcons.idle);
+    icon.setAttribute("width", "100%");
+    icon.setAttribute("height", "100%");
+    icon.setAttribute("fill-rule", "evenodd");
+    icon.setAttribute("aria-hidden", "true");
+    sourceIcon.replaceWith(icon);
+
+    // Keep the innermost styled element of the label.
+    let label = button.nextElementSibling ?? button.firstElementChild?.nextElementSibling ?? null;
+    while (label?.childElementCount === 1 && label.firstElementChild!.textContent === label.textContent) {
+      label = label.firstElementChild;
+    }
+
+    const view: WatchLaterView = { button, icon: icon.querySelector("path")!, label };
+    watchLaterViews.set(container, view);
+    // On the inner button: a click on the surrounding <label> is forwarded here once.
+    button.addEventListener("click", () => void toggleWatchLater(view));
+    paintWatchLater(view);
+    return container;
+  }
+
+  function watchLaterLook({ saved, pending, failed }: WatchLaterState) {
+    if (pending) return { text: "處理中", hint: "稍後觀看處理中", icon: saved ? watchLaterIcons.saved : watchLaterIcons.idle };
+    if (failed) return { text: "失敗", hint: "稍後觀看更新失敗，請確認已登入 YouTube 後再試一次", icon: watchLaterIcons.failed };
+    if (saved) return { text: "已存入", hint: "已存入稍後觀看，再按一次移除", icon: watchLaterIcons.saved };
+    return { text: "稍後觀看", hint: "存入稍後觀看", icon: watchLaterIcons.idle };
+  }
+
+  function paintWatchLater(view: WatchLaterView) {
+    const state = watchLaterStates.get(currentShortsId()) ?? { saved: false };
+    const { text, hint, icon } = watchLaterLook(state);
+    const shown = `${text}:${state.saved}`;
+    // Writing unchanged content would wake the observer again.
+    if (view.shown === shown) return;
+    view.shown = shown;
+    if (view.label) view.label.textContent = text;
+    view.icon.setAttribute("d", icon);
+    view.button.setAttribute("aria-pressed", String(state.saved));
+    view.button.setAttribute("aria-busy", String(!!state.pending));
+    view.button.setAttribute("aria-label", hint);
+    view.button.title = hint;
+  }
+
+  function paintAllWatchLater() {
+    for (const node of document.querySelectorAll(selectors.watchLaterID)) {
+      const view = watchLaterViews.get(node);
+      if (view) paintWatchLater(view);
+    }
+  }
+
+  async function toggleWatchLater(view: WatchLaterView) {
+    const videoId = currentShortsId();
+    if (!videoId) {
+      watchLaterStates.set("", { saved: false, failed: true });
+      paintAllWatchLater();
+      return;
+    }
+    const { saved, pending } = watchLaterStates.get(videoId) ?? { saved: false };
+    // The URL moved on before the repaint and this Short is in another state: don't act on a stale label.
+    const before = view.shown;
+    paintWatchLater(view);
+    if (pending || view.shown !== before) return;
+
+    watchLaterStates.set(videoId, { saved, pending: true });
+    paintAllWatchLater();
+    const ok = await editWatchLater(videoId, !saved);
+    watchLaterStates.set(videoId, ok ? { saved: !saved } : { saved, failed: true });
+    paintAllWatchLater();
   }
 
   function showWatchIcon(ytButton: HTMLButtonElement) {

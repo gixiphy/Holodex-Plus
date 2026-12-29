@@ -233,13 +233,15 @@ function mockCaptionModels(translationModel: string, connectImpl: () => PagePort
   return { create, connect: chrome.runtime.connect as unknown as ReturnType<typeof vi.fn> };
 }
 
+// Captured once: a second spyOn in the same test returns the spy itself.
+const install = playerControls.installTranslationButton;
+
 async function mountVoice() {
   document.body.innerHTML = `
     <div id="movie_player" class="ytp-live">
       <video class="html5-main-video"></video>
       <div class="ytp-right-controls"><button class="ytp-subtitles-button">CC</button></div>
     </div>`;
-  const install = playerControls.installTranslationButton;
   vi.spyOn(playerControls, "installTranslationButton").mockImplementation((doc, toggle) =>
     install(doc, (player) => toggle(player, true)));
   vi.mocked(captureVoice).mockReturnValue(vi.fn());
@@ -255,7 +257,6 @@ async function mountCC(text: string) {
       <span class="ytp-caption-segment">${text}</span>
       <div class="ytp-right-controls"><button class="ytp-subtitles-button" aria-pressed="true">CC</button></div>
     </div>`;
-  const install = playerControls.installTranslationButton;
   vi.spyOn(playerControls, "installTranslationButton").mockImplementation((doc, toggle) =>
     install(doc, (player) => toggle(player, true)));
   dispose = await startBilingualCaptions();
